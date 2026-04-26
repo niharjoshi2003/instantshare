@@ -222,7 +222,7 @@ export default function Room({
                 connected ? 'bg-accent' : 'bg-danger'
               }`}
             />
-            {connected ? 'wss · localhost:3001' : 'disconnected'}
+            {connected ? 'wss · connected' : 'disconnected'}
           </span>
           <span>·</span>
           <span>encoding: base64</span>

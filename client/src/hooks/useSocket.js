@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 
+// In production (e.g. Vercel) the Socket.io server lives on a separate host
+// (Render/Railway/Fly.io etc.) and MUST be provided via VITE_SERVER_URL at build time.
+// In local dev we fall back to the local server on :3001.
 const SERVER_URL =
   import.meta.env.VITE_SERVER_URL ||
-  (typeof window !== 'undefined' && window.location.hostname === 'localhost'
+  (typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
     ? 'http://localhost:3001'
-    : `${window.location.protocol}//${window.location.hostname}:3001`);
+    : undefined);
 
 const MAX_LOG = 200;
 
@@ -36,6 +40,14 @@ export default function useSocket() {
   }, []);
 
   useEffect(() => {
+    if (!SERVER_URL) {
+      log(
+        'error',
+        'VITE_SERVER_URL is not configured. Set it to your Socket.io server URL (e.g. https://your-app.onrender.com) at build time.'
+      );
+      return undefined;
+    }
+
     const socket = io(SERVER_URL, {
       autoConnect: true,
       transports: ['websocket', 'polling']

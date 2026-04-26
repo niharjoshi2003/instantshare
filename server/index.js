@@ -9,12 +9,28 @@ const transferHandler = require('./transferHandler');
 const PORT = process.env.PORT || 3001;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
+// Comma-separated list of allowed client origins, e.g.
+//   CLIENT_ORIGIN="https://instantshare.vercel.app,https://my-preview.vercel.app"
+// Falls back to "*" so that any deployed client can connect (transfers are room-gated anyway).
+const CLIENT_ORIGINS = (process.env.CLIENT_ORIGIN || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+
+const devOrigins = ['http://localhost:5173', 'http://127.0.0.1:5173'];
+
+const corsOrigin = IS_PROD
+  ? CLIENT_ORIGINS.length > 0
+    ? CLIENT_ORIGINS
+    : '*'
+  : devOrigins;
+
 const app = express();
 const server = http.createServer(app);
 
 const io = new Server(server, {
   cors: {
-    origin: IS_PROD ? false : ['http://localhost:5173', 'http://127.0.0.1:5173'],
+    origin: corsOrigin,
     methods: ['GET', 'POST']
   },
   maxHttpBufferSize: 50 * 1024 * 1024 // 50MB

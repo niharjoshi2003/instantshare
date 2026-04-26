@@ -202,7 +202,7 @@ export default function RoomJoin({ onCreate, onJoin, error, clearError, connecte
         <div className="flex items-center justify-between mt-4 px-1 text-[11px] font-mono text-text-secondary">
           <span>
             <span className={connected ? 'text-accent' : 'text-warn'}>●</span>{' '}
-            {connected ? 'wss://localhost:3001' : 'connecting…'}
+            {connected ? 'wss · connected' : 'connecting…'}
           </span>
           <span>
             press <kbd>C</kbd> create · <kbd>J</kbd> join

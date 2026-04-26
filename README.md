@@ -75,7 +75,7 @@ You can now:
 - The other peer gets a slide-in **Accept / Decline** prompt (auto-declines after 30s).
 - Once accepted, the receiver sees a **Download** (file) or **Copy** (text) button in the session history.
 
-## Production build
+## Production build (single host)
 
 ```bash
 cd client && npm run build
@@ -85,13 +85,48 @@ NODE_ENV=production node server/index.js
 
 The server will serve `client/dist` as static files.
 
+## Deploying to Vercel + Render (recommended)
+
+Vercel cannot host long-lived Socket.io / WebSocket servers (its serverless
+functions time out and don't keep connections open), so we deploy the **client
+to Vercel** and the **Socket.io server to a host that supports WebSockets**
+(Render, Railway, Fly.io, Heroku, etc.).
+
+### 1. Deploy the server (Render example)
+
+1. Push this repo to GitHub.
+2. On <https://render.com> → **New → Web Service** → connect the repo.
+3. Settings:
+   - **Root Directory**: `server`
+   - **Build Command**: `npm install`
+   - **Start Command**: `npm start`
+   - **Environment**:
+     - `NODE_ENV` = `production`
+     - `CLIENT_ORIGIN` = `https://<your-vercel-domain>.vercel.app` (set this after step 2)
+4. Deploy. Note the public URL, e.g. `https://instantshare-server.onrender.com`.
+
+### 2. Deploy the client (Vercel)
+
+1. On <https://vercel.com> → **Add New → Project** → import the repo.
+2. Vercel will pick up `vercel.json` automatically — no framework preset needed.
+3. Add an environment variable:
+   - `VITE_SERVER_URL` = `https://instantshare-server.onrender.com` (the URL from step 1)
+4. Deploy. Then go back to Render and set `CLIENT_ORIGIN` to the Vercel URL.
+
+That's it — open the Vercel URL on two devices and share.
+
+> **Why the split?** Vercel deployments were failing because this repo has no
+> framework preset Vercel can detect, and even if it built, Socket.io needs a
+> persistent server which Vercel's serverless platform doesn't support.
+
 ## Environment variables
 
-| Var | Default | Description |
-| --- | --- | --- |
-| `PORT` | `3001` | Server port |
-| `NODE_ENV` | `development` | Set to `production` to serve client build |
-| `VITE_SERVER_URL` | `http://localhost:3001` | Override socket server URL on the client |
+| Var | Where | Default | Description |
+| --- | --- | --- | --- |
+| `PORT` | server | `3001` | Server port (Render/Railway set this for you) |
+| `NODE_ENV` | server | `development` | Set to `production` in deploys |
+| `CLIENT_ORIGIN` | server | `*` (in prod) | Comma-separated list of allowed client origins for CORS |
+| `VITE_SERVER_URL` | client (build-time) | `http://localhost:3001` in dev | Public URL of the Socket.io server |
 
 ## Design notes
 
