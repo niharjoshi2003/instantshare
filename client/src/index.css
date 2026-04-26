@@ -1,0 +1,98 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  background-color: #0a0a0a;
+  color: #f5f5f5;
+  background-image:
+    linear-gradient(rgba(38, 38, 38, 0.35) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(38, 38, 38, 0.35) 1px, transparent 1px);
+  background-size: 32px 32px;
+  background-position: -1px -1px;
+}
+
+/* Soft radial vignette over the grid */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse at center,
+    transparent 0%,
+    rgba(10, 10, 10, 0.85) 80%
+  );
+  z-index: 0;
+}
+
+#root {
+  position: relative;
+  z-index: 1;
+}
+
+/* Subtle scrollbar for dark mode */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #262626;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #333;
+}
+
+button {
+  transition: all 150ms ease;
+}
+
+/* Selection */
+::selection {
+  background: #22c55e;
+  color: #0a0a0a;
+}
+
+/* Blinking caret */
+@keyframes blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+.caret::after {
+  content: '▊';
+  margin-left: 2px;
+  color: #22c55e;
+  animation: blink 1s steps(2, start) infinite;
+}
+
+/* Scanline effect for "online" indicator */
+@keyframes scan {
+  0% { transform: translateY(-100%); }
+  100% { transform: translateY(100%); }
+}
+
+/* Kbd styling */
+kbd {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  padding: 2px 6px;
+  border: 1px solid #262626;
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: #111;
+  color: #f5f5f5;
+}
