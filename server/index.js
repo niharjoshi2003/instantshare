@@ -82,16 +82,6 @@ io.on('connection', (socket) => {
     transferHandler.handleShareRequest(io, socket, rooms, transferItem);
   });
 
-  socket.on('share:accept', ({ transferId } = {}) => {
-    if (!transferId) return;
-    transferHandler.handleShareAccept(io, socket, rooms, transferId);
-  });
-
-  socket.on('share:decline', ({ transferId } = {}) => {
-    if (!transferId) return;
-    transferHandler.handleShareDecline(io, socket, rooms, transferId);
-  });
-
   socket.on('room:leave', () => {
     roomManager.leaveRoom(io, socket, rooms);
   });

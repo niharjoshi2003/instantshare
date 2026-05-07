@@ -27,10 +27,7 @@ export default function App() {
       peerEverConnected={s.peerEverConnected}
       peerLeft={s.peerLeft}
       history={s.history}
-      incomingRequest={s.incomingRequest}
       sendShareRequest={s.sendShareRequest}
-      acceptTransfer={s.acceptTransfer}
-      declineTransfer={s.declineTransfer}
       leaveRoom={s.leaveRoom}
       latency={s.latency}
       sessionStart={s.sessionStart}

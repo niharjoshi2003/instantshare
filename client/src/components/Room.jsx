@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import StatusBadge from './StatusBadge.jsx';
 import DropZone from './DropZone.jsx';
 import SessionHistory from './SessionHistory.jsx';
-import TransferRequest from './TransferRequest.jsx';
 import EventLog from './EventLog.jsx';
 
 function formatUptime(ms) {
@@ -23,10 +22,7 @@ export default function Room({
   peerEverConnected,
   peerLeft,
   history,
-  incomingRequest,
   sendShareRequest,
-  acceptTransfer,
-  declineTransfer,
   leaveRoom,
   latency,
   sessionStart,
@@ -235,12 +231,6 @@ export default function Room({
           </span>
         </div>
       </footer>
-
-      <TransferRequest
-        request={incomingRequest}
-        onAccept={acceptTransfer}
-        onDecline={declineTransfer}
-      />
 
       {/* Session-ended overlay */}
       {sessionEnded && (

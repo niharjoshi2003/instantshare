@@ -14,57 +14,25 @@ function handleShareRequest(io, socket, rooms, transferItem) {
     return;
   }
 
-  // Enforce server-trusted fields
+  // Auto-deliver: no accept/decline step. Transfers go straight to the peer.
   const item = {
     ...transferItem,
-    status: 'pending',
+    status: 'delivered',
     senderId: socket.id,
     timestamp: Date.now()
   };
 
   room.history.push(item);
 
-  // Send to other peer only — strip payload? Spec says send full transferItem to receiver.
-  // The receiver needs the payload to render upon accept; we emit the full item.
-  io.to(other.socketId).emit('share:incoming', { transferItem: item });
-}
+  // Receiver gets the full payload.
+  io.to(other.socketId).emit('share:delivered', { transferItem: item });
 
-function handleShareAccept(io, socket, rooms, transferId) {
-  const room = getRoomBySocketId(rooms, socket.id);
-  if (!room) return;
-
-  const item = room.history.find((t) => t.id === transferId);
-  if (!item) return;
-
-  item.status = 'accepted';
-
-  // Notify sender that it was accepted
-  io.to(item.senderId).emit('share:accepted', { transferId });
-
-  // Deliver full payload to the accepting peer
-  item.status = 'delivered';
-  io.to(socket.id).emit('share:delivered', { transferItem: item });
-
-  // Also tell the sender it was delivered (so their history shows "delivered")
-  io.to(item.senderId).emit('share:delivered', {
-    transferItem: { ...item, payload: null } // sender already has the payload
+  // Sender gets the same notification without payload (they already have it locally).
+  io.to(socket.id).emit('share:delivered', {
+    transferItem: { ...item, payload: null }
   });
 }
 
-function handleShareDecline(io, socket, rooms, transferId) {
-  const room = getRoomBySocketId(rooms, socket.id);
-  if (!room) return;
-
-  const item = room.history.find((t) => t.id === transferId);
-  if (!item) return;
-
-  item.status = 'declined';
-
-  io.to(item.senderId).emit('share:declined', { transferId });
-}
-
 module.exports = {
-  handleShareRequest,
-  handleShareAccept,
-  handleShareDecline
+  handleShareRequest
 };

@@ -72,8 +72,8 @@ You can now:
 
 - Drag-and-drop a file in the left panel.
 - Or paste/type text in the **Text** tab.
-- The other peer gets a slide-in **Accept / Decline** prompt (auto-declines after 30s).
-- Once accepted, the receiver sees a **Download** (file) or **Copy** (text) button in the session history.
+- Transfers go straight to the other peer (no approval prompt).
+- The receiver sees a **Download** (file) or **Copy** (text) button in the session history as soon as the item arrives.
 
 ## Production build (single host)
 
@@ -150,7 +150,7 @@ Dark utility aesthetic — VS Code meets Vercel:
 
 - Wrong room code → inline error, no navigation
 - File over 50MB → blocked client-side with size error
-- Peer disconnects mid-pending → pending items marked `cancelled`, accepted-but-not-delivered → `failed`
+- Peer disconnects mid-transfer → in-flight items marked `failed`
 - Both tabs close → server cleans up via `disconnect`
 - Same device joining the same room twice is allowed (treated as two peers — useful for self-testing)
 - Empty text paste is rejected before send
