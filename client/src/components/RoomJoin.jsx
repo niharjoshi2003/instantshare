@@ -1,27 +1,32 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { ArrowLeft, ArrowRight, Hash, Plus, Terminal } from 'lucide-react';
+import NeonButton from './ui/NeonButton.jsx';
+import MeshGradient from './ui/MeshGradient.jsx';
+import Scanlines from './ui/Scanlines.jsx';
+import CursorGlow from './ui/CursorGlow.jsx';
+import PeerConnectionViz from './ui/PeerConnectionViz.jsx';
 
 const BOOT_LINES = [
-  '$ instantshare --init',
-  'loading socket.io transport........ ok',
-  'allocating in-memory room map..... ok',
-  'cors policy: localhost:5173 ...... ok',
-  'max payload: 50MB · base64 ....... ok',
-  'awaiting peer handshake ..........'
+  { t: '00', label: 'init transport · websocket', ok: true },
+  { t: '01', label: 'allocate room map · in-memory', ok: true },
+  { t: '02', label: 'cors policy · vercel.app', ok: true },
+  { t: '03', label: 'max payload · 50mb', ok: true },
+  { t: '04', label: 'awaiting handshake', ok: false }
 ];
 
-export default function RoomJoin({ onCreate, onJoin, error, clearError, connected }) {
-  const [mode, setMode] = useState('choose'); // 'choose' | 'join'
+export default function RoomJoin({ onCreate, onJoin, error, clearError, connected, onBack }) {
+  const [mode, setMode] = useState('choose');
   const [code, setCode] = useState('');
   const [bootIdx, setBootIdx] = useState(0);
   const inputRef = useRef(null);
 
   useEffect(() => {
-    if (bootIdx >= BOOT_LINES.length) return;
-    const t = setTimeout(() => setBootIdx((i) => i + 1), 220);
+    if (bootIdx >= BOOT_LINES.length) return undefined;
+    const t = setTimeout(() => setBootIdx((i) => i + 1), 240);
     return () => clearTimeout(t);
   }, [bootIdx]);
 
-  // Keyboard shortcuts: c = create, j = join
   useEffect(() => {
     const onKey = (e) => {
       if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
@@ -51,164 +56,258 @@ export default function RoomJoin({ onCreate, onJoin, error, clearError, connecte
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center px-6 py-10">
-      <div className="w-full max-w-2xl">
-        {/* Top window-chrome bar */}
-        <div className="flex items-center justify-between mb-3 px-4 py-2 bg-surface border border-border rounded-t-card border-b-0">
-          <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-danger/70"></span>
-            <span className="w-2.5 h-2.5 rounded-full bg-warn/70"></span>
-            <span className="w-2.5 h-2.5 rounded-full bg-accent/70"></span>
+    <div className="relative min-h-screen flex items-center justify-center px-6 py-10 overflow-hidden">
+      <MeshGradient intensity="normal" />
+      <Scanlines opacity={0.04} />
+      <CursorGlow />
+
+      {onBack && (
+        <button
+          onClick={onBack}
+          className="absolute top-5 left-5 z-10 inline-flex items-center gap-2 rounded-btn border border-border bg-card/40 px-3 py-1.5 font-mono text-[11px] uppercase tracking-[0.18em] text-text-secondary hover:text-cyan hover:border-cyan/50 transition-all"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" /> back
+        </button>
+      )}
+
+      <motion.div
+        initial={{ opacity: 0, y: 16 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
+        className="relative z-10 w-full max-w-2xl"
+      >
+        {/* Window chrome */}
+        <div className="flex items-center justify-between mb-3 px-4 py-2 glass border border-border rounded-t-card border-b-0">
+          <div className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-magenta/70" />
+            <span className="h-2.5 w-2.5 rounded-full bg-amber/70" />
+            <span className="h-2.5 w-2.5 rounded-full bg-lime/70" />
           </div>
-          <span className="font-mono text-[11px] text-text-secondary uppercase tracking-widest">
-            ~/instantshare — zsh
+          <span className="font-mono text-[10px] uppercase tracking-[0.25em] text-text-dim flex items-center gap-2">
+            <Terminal className="h-3 w-3" />
+            ~/instantshare — wss
           </span>
-          <span className="font-mono text-[11px] text-text-secondary">v1.0.0</span>
+          <span className="font-mono text-[10px] text-text-dim">v1.1.0</span>
         </div>
 
-        {/* Main panel */}
-        <div className="bg-surface border border-border rounded-b-card p-6 md:p-8 font-mono">
-          {/* ASCII logo */}
-          <pre className="text-accent text-[10px] md:text-xs leading-tight mb-4 select-none whitespace-pre overflow-x-auto">{`
-   ___           _              _   ____  _                   
-  |_ _|_ __  ___| |_ __ _ _ __ | |_/ ___|| |__   __ _ _ __ ___ 
-   | || '_ \\/ __| __/ _\` | '_ \\| __\\___ \\| '_ \\ / _\` | '__/ _ \\
-   | || | | \\__ \\ || (_| | | | | |_ ___) | | | | (_| | | |  __/
-  |___|_| |_|___/\\__\\__,_|_| |_|\\__|____/|_| |_|\\__,_|_|  \\___|
-`}</pre>
+        {/* Panel */}
+        <div className="relative glass-strong border border-border rounded-b-card p-6 md:p-8 overflow-hidden shadow-glow-cyan-soft">
+          {/* Wordmark */}
+          <div className="flex items-center justify-between mb-6">
+            <div className="flex items-baseline gap-2">
+              <h1 className="font-display text-3xl md:text-4xl font-bold tracking-tight">
+                instant<span className="text-gradient text-glow-cyan">share</span>
+              </h1>
+              <span className="font-mono text-[10px] uppercase tracking-[0.25em] text-text-dim">
+                v1.1
+              </span>
+            </div>
+            <div className="hidden sm:flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.25em]">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  connected ? 'bg-cyan shadow-glow-cyan-soft animate-pulseDot' : 'bg-magenta'
+                }`}
+              />
+              <span className={connected ? 'text-cyan/90' : 'text-magenta'}>
+                {connected ? 'wss · live' : 'connecting…'}
+              </span>
+            </div>
+          </div>
 
-          <p className="text-text-secondary text-xs md:text-sm mb-6 leading-relaxed">
-            <span className="text-accent">→</span> peer-to-peer file & text relay over websockets
-            {'   '}
-            <span className="text-text-secondary">·</span>{' '}
+          <p className="text-text-secondary text-xs md:text-sm mb-6 leading-relaxed font-mono">
+            <span className="text-cyan">→</span> peer relay over websockets
+            <span className="mx-2 text-text-dim">·</span>
             <span className="text-text-primary">no auth · no db · session-only</span>
           </p>
 
           {/* Boot log */}
-          <div className="bg-bg border border-border rounded-card p-4 mb-6 text-xs leading-6 min-h-[160px]">
-            {BOOT_LINES.slice(0, bootIdx).map((line, i) => {
-              const isLast = i === bootIdx - 1 && bootIdx < BOOT_LINES.length;
-              const ok = line.endsWith('ok');
-              return (
-                <div key={i} className="flex">
-                  <span className="text-text-secondary mr-2 shrink-0">
-                    [{String(i).padStart(2, '0')}]
-                  </span>
-                  <span className="text-text-primary flex-1">
-                    {ok ? line.replace(/ok$/, '') : line}
-                    {ok && <span className="text-accent">ok</span>}
-                  </span>
-                </div>
-              );
-            })}
+          <div className="rounded-card border border-border bg-ink/60 p-4 mb-6 font-mono text-[12px] leading-7 min-h-[176px]">
+            {BOOT_LINES.slice(0, bootIdx).map((line, i) => (
+              <motion.div
+                key={line.t}
+                initial={{ opacity: 0, x: -6 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ duration: 0.22 }}
+                className="flex"
+              >
+                <span className="text-text-dim mr-3 shrink-0">[{line.t}]</span>
+                <span className="text-text-secondary flex-1">{line.label}</span>
+                <span
+                  className={
+                    line.ok
+                      ? 'text-lime text-glow-soft'
+                      : 'text-cyan animate-pulseDot'
+                  }
+                >
+                  {line.ok ? 'ok' : '...'}
+                </span>
+              </motion.div>
+            ))}
             {bootIdx >= BOOT_LINES.length && (
-              <div className="flex mt-1">
-                <span className="text-accent mr-2">$</span>
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{ delay: 0.15 }}
+                className="flex mt-1.5"
+              >
+                <span className="text-cyan mr-3">$</span>
                 <span className={`text-text-primary ${connected ? 'caret' : ''}`}>
                   {connected ? 'ready' : 'connecting…'}
                 </span>
-              </div>
+              </motion.div>
             )}
           </div>
 
           {/* Action area */}
-          {mode === 'choose' && (
-            <div className="space-y-2">
-              <button
-                onClick={onCreate}
-                disabled={!connected}
-                className="group w-full flex items-center justify-between px-4 py-3 bg-bg border border-border rounded-btn hover:border-accent hover:bg-accent/5 disabled:opacity-40 disabled:cursor-not-allowed text-left"
+          <AnimatePresence mode="wait">
+            {mode === 'choose' && (
+              <motion.div
+                key="choose"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.2 }}
+                className="space-y-2"
               >
-                <span className="flex items-center gap-3">
-                  <span className="text-accent">›</span>
-                  <span className="text-text-primary">create new room</span>
-                  <span className="text-text-secondary text-xs">
-                    generates host code
-                  </span>
-                </span>
-                <kbd>C</kbd>
-              </button>
-              <button
-                onClick={() => {
-                  setMode('join');
-                  clearError?.();
-                  setTimeout(() => inputRef.current?.focus(), 50);
-                }}
-                disabled={!connected}
-                className="group w-full flex items-center justify-between px-4 py-3 bg-bg border border-border rounded-btn hover:border-accent hover:bg-accent/5 disabled:opacity-40 disabled:cursor-not-allowed text-left"
-              >
-                <span className="flex items-center gap-3">
-                  <span className="text-accent">›</span>
-                  <span className="text-text-primary">join existing room</span>
-                  <span className="text-text-secondary text-xs">
-                    enter shared code
-                  </span>
-                </span>
-                <kbd>J</kbd>
-              </button>
-            </div>
-          )}
-
-          {mode === 'join' && (
-            <form onSubmit={handleJoin} className="space-y-3">
-              <div className="flex items-center gap-2 px-3 py-3 bg-bg border border-border rounded-btn focus-within:border-accent">
-                <span className="text-accent shrink-0">$</span>
-                <span className="text-text-secondary shrink-0">join</span>
-                <input
-                  ref={inputRef}
-                  type="text"
-                  value={code}
-                  onChange={(e) => {
-                    setCode(e.target.value);
-                    clearError?.();
-                  }}
-                  placeholder="wolf-river-42"
-                  spellCheck={false}
-                  autoComplete="off"
-                  className="flex-1 bg-transparent text-text-primary placeholder:text-text-secondary/60 focus:outline-none"
+                <ActionRow
+                  onClick={onCreate}
+                  disabled={!connected}
+                  icon={<Plus className="h-4 w-4" />}
+                  label="create new room"
+                  hint="generates host code"
+                  shortcut="C"
+                  accent="cyan"
                 />
-              </div>
-              {error && (
-                <p className="text-danger text-xs flex items-center gap-2">
-                  <span className="text-danger">✗</span>
-                  <span>{error}</span>
-                </p>
-              )}
-              <div className="flex gap-2 pt-1">
-                <button
-                  type="button"
+                <ActionRow
                   onClick={() => {
-                    setMode('choose');
-                    setCode('');
+                    setMode('join');
                     clearError?.();
+                    setTimeout(() => inputRef.current?.focus(), 50);
                   }}
-                  className="flex-1 px-4 py-2.5 bg-bg border border-border text-text-primary rounded-btn hover:border-text-secondary text-sm"
-                >
-                  cancel <span className="text-text-secondary ml-1">esc</span>
-                </button>
-                <button
-                  type="submit"
-                  disabled={!code.trim() || !connected}
-                  className="flex-1 px-4 py-2.5 bg-accent text-bg font-medium rounded-btn hover:bg-green-400 disabled:opacity-40 disabled:cursor-not-allowed text-sm"
-                >
-                  exec ↵
-                </button>
-              </div>
-            </form>
-          )}
+                  disabled={!connected}
+                  icon={<Hash className="h-4 w-4" />}
+                  label="join existing room"
+                  hint="enter shared code"
+                  shortcut="J"
+                  accent="magenta"
+                />
+              </motion.div>
+            )}
+
+            {mode === 'join' && (
+              <motion.form
+                key="join"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.2 }}
+                onSubmit={handleJoin}
+                className="space-y-3"
+              >
+                <div className="flex items-center gap-2 px-3 py-3 bg-ink/60 border border-border rounded-btn focus-within:border-cyan focus-within:shadow-glow-cyan-soft transition-all">
+                  <span className="text-cyan shrink-0 font-mono">$</span>
+                  <span className="text-text-secondary shrink-0 font-mono">join</span>
+                  <input
+                    ref={inputRef}
+                    type="text"
+                    value={code}
+                    onChange={(e) => {
+                      setCode(e.target.value);
+                      clearError?.();
+                    }}
+                    placeholder="wolf-river-42"
+                    spellCheck={false}
+                    autoComplete="off"
+                    className="flex-1 bg-transparent text-text-primary placeholder:text-text-dim focus:outline-none font-mono"
+                  />
+                </div>
+                {error && (
+                  <motion.p
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    className="text-magenta text-xs flex items-center gap-2 font-mono"
+                  >
+                    <span>✗</span>
+                    <span>{error}</span>
+                  </motion.p>
+                )}
+                <div className="flex gap-2 pt-1">
+                  <NeonButton
+                    type="button"
+                    variant="ghost"
+                    size="md"
+                    onClick={() => {
+                      setMode('choose');
+                      setCode('');
+                      clearError?.();
+                    }}
+                    className="flex-1"
+                  >
+                    cancel · esc
+                  </NeonButton>
+                  <NeonButton
+                    type="submit"
+                    size="md"
+                    disabled={!code.trim() || !connected}
+                    className="flex-1"
+                    trailing={<ArrowRight className="h-4 w-4" />}
+                  >
+                    exec
+                  </NeonButton>
+                </div>
+              </motion.form>
+            )}
+          </AnimatePresence>
+
+          {/* Idle peer viz */}
+          <div className="mt-7 rounded-card border border-border bg-ink/40 px-2 pt-2 pb-1">
+            <PeerConnectionViz
+              status={connected ? 'connecting' : 'idle'}
+              labelLeft="A"
+              labelRight="B"
+              height={140}
+            />
+          </div>
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between mt-4 px-1 text-[11px] font-mono text-text-secondary">
-          <span>
-            <span className={connected ? 'text-accent' : 'text-warn'}>●</span>{' '}
+        <div className="flex items-center justify-between mt-4 px-1 font-mono text-[10px] uppercase tracking-[0.25em] text-text-dim">
+          <span className="flex items-center gap-2">
+            <span className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-cyan shadow-glow-cyan-soft' : 'bg-magenta'}`} />
             {connected ? 'wss · connected' : 'connecting…'}
           </span>
-          <span>
+          <span className="hidden sm:inline">
             press <kbd>C</kbd> create · <kbd>J</kbd> join
           </span>
         </div>
-      </div>
+      </motion.div>
     </div>
+  );
+}
+
+function ActionRow({ onClick, disabled, icon, label, hint, shortcut, accent }) {
+  const accentMap = {
+    cyan: 'hover:border-cyan/60 hover:bg-cyan/[0.05] hover:shadow-glow-cyan-soft',
+    magenta: 'hover:border-magenta/60 hover:bg-magenta/[0.05] hover:shadow-glow-magenta-soft'
+  };
+  const arrowColor = accent === 'cyan' ? 'text-cyan' : 'text-magenta';
+
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      className={`group relative w-full flex items-center justify-between rounded-btn border border-border bg-ink/40 px-4 py-3.5 text-left transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-ink/40 disabled:hover:border-border disabled:hover:shadow-none ${accentMap[accent]}`}
+    >
+      <span className="flex items-center gap-3">
+        <span className={`${arrowColor} transition-transform duration-200 group-hover:translate-x-0.5`}>
+          {icon}
+        </span>
+        <span className="font-mono">
+          <span className="text-text-primary">{label}</span>
+          <span className="ml-2 text-text-dim text-xs">// {hint}</span>
+        </span>
+      </span>
+      <kbd>{shortcut}</kbd>
+    </button>
   );
 }

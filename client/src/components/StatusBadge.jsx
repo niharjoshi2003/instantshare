@@ -1,35 +1,47 @@
 import React from 'react';
+import clsx from 'clsx';
 
 export default function StatusBadge({ peerConnected, peerLeft }) {
-  let color = 'bg-warn';
+  let dotColor = 'bg-amber';
+  let glow = '';
   let text = 'WAITING';
   let pulse = true;
   let detail = 'no peer';
+  let textColor = 'text-amber';
 
   if (peerConnected) {
-    color = 'bg-accent';
+    dotColor = 'bg-lime';
+    glow = 'shadow-glow-lime';
     text = 'LINKED';
     pulse = false;
     detail = 'peer ok';
+    textColor = 'text-lime';
   } else if (peerLeft) {
-    color = 'bg-danger';
+    dotColor = 'bg-magenta';
+    glow = 'shadow-glow-magenta-soft';
     text = 'CLOSED';
     pulse = false;
     detail = 'peer left';
+    textColor = 'text-magenta';
   }
 
   return (
-    <div className="flex items-center gap-2 px-2.5 py-1 bg-bg border border-border rounded font-mono">
+    <div className="flex items-center gap-2 px-2.5 py-1 bg-ink/60 border border-border rounded-btn font-mono">
       <span className="relative flex w-2 h-2">
-        <span
-          className={`absolute inline-flex h-full w-full rounded-full ${color} ${
-            pulse ? 'animate-ping opacity-60' : 'opacity-0'
-          }`}
-        />
-        <span className={`relative inline-flex rounded-full w-2 h-2 ${color}`} />
+        {pulse && (
+          <span
+            className={clsx(
+              'absolute inline-flex h-full w-full rounded-full animate-ping opacity-50',
+              dotColor
+            )}
+          />
+        )}
+        <span className={clsx('relative inline-flex rounded-full w-2 h-2', dotColor, glow)} />
       </span>
-      <span className="text-[11px] tracking-widest text-text-primary">{text}</span>
-      <span className="text-[11px] text-text-secondary border-l border-border pl-2">
+      <span className={clsx('text-[11px] tracking-[0.2em] font-semibold', textColor)}>
+        {text}
+      </span>
+      <span className="text-[11px] text-text-dim border-l border-border pl-2">
         {detail}
       </span>
     </div>

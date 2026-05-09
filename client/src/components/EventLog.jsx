@@ -2,11 +2,11 @@ import React, { useEffect, useRef } from 'react';
 
 const LEVEL_STYLES = {
   info: 'text-text-secondary',
-  ok: 'text-accent',
-  tx: 'text-cyan-400',
-  rx: 'text-fuchsia-400',
-  warn: 'text-warn',
-  err: 'text-danger'
+  ok: 'text-lime text-glow-soft',
+  tx: 'text-cyan text-glow-cyan',
+  rx: 'text-magenta text-glow-magenta',
+  warn: 'text-amber',
+  err: 'text-magenta'
 };
 
 const LEVEL_LABEL = {
@@ -41,28 +41,26 @@ export default function EventLog({ logs }) {
   }, [logs]);
 
   return (
-    <div className="flex flex-col h-full bg-bg border border-border rounded-card overflow-hidden">
-      <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-surface">
+    <div className="flex flex-col h-full bg-ink/60 border border-border rounded-card overflow-hidden">
+      <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-card/50">
         <div className="flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-accent animate-pulseDot" />
-          <span className="font-mono text-[11px] uppercase tracking-widest text-text-secondary">
+          <span className="w-1.5 h-1.5 rounded-full bg-cyan shadow-glow-cyan-soft animate-pulseDot" />
+          <span className="font-mono text-[11px] uppercase tracking-[0.25em] text-text-secondary">
             event log
           </span>
         </div>
-        <span className="font-mono text-[10px] text-text-secondary">
-          {logs.length}
-        </span>
+        <span className="font-mono text-[10px] text-text-dim">{logs.length}</span>
       </div>
       <div
         ref={scrollRef}
         className="flex-1 overflow-y-auto p-3 font-mono text-[11px] leading-relaxed"
       >
         {logs.length === 0 && (
-          <p className="text-text-secondary">// waiting for events…</p>
+          <p className="text-text-dim">// waiting for events…</p>
         )}
         {logs.map((l) => (
           <div key={l.id} className="flex gap-2">
-            <span className="text-text-secondary shrink-0">{fmt(l.ts)}</span>
+            <span className="text-text-dim shrink-0">{fmt(l.ts)}</span>
             <span className={`shrink-0 ${LEVEL_STYLES[l.level] || ''}`}>
               {LEVEL_LABEL[l.level] || 'LOG'}
             </span>

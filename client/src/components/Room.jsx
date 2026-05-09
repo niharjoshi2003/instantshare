@@ -1,8 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'framer-motion';
+import {
+  Copy,
+  CheckCheck,
+  LogOut,
+  Terminal as TerminalIcon,
+  Hash
+} from 'lucide-react';
 import StatusBadge from './StatusBadge.jsx';
 import DropZone from './DropZone.jsx';
 import SessionHistory from './SessionHistory.jsx';
 import EventLog from './EventLog.jsx';
+import PeerWire from './ui/PeerWire.jsx';
+import MeshGradient from './ui/MeshGradient.jsx';
+import Scanlines from './ui/Scanlines.jsx';
 
 function formatUptime(ms) {
   if (!ms || ms < 0) return '00:00';
@@ -13,6 +24,8 @@ function formatUptime(ms) {
   const pad = (n) => String(n).padStart(2, '0');
   return h > 0 ? `${pad(h)}:${pad(m)}:${pad(sec)}` : `${pad(m)}:${pad(sec)}`;
 }
+
+const BURST_MS = 1200;
 
 export default function Room({
   socket,
@@ -32,13 +45,29 @@ export default function Room({
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [showLog, setShowLog] = useState(false);
+  const [burst, setBurst] = useState(null);
+  const seenIds = useRef(new Set());
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
 
-  // Toggle event log with backtick
+  // Detect new transfers and pulse the wire in the right direction
+  useEffect(() => {
+    if (!history || history.length === 0) return;
+    const latest = history[history.length - 1];
+    if (seenIds.current.has(latest.id)) return;
+    seenIds.current.add(latest.id);
+    if (latest.status === 'delivered' || latest.status === 'pending') {
+      const dir = latest.senderId === socket?.id ? 'tx' : 'rx';
+      setBurst(dir);
+      const t = setTimeout(() => setBurst(null), BURST_MS);
+      return () => clearTimeout(t);
+    }
+    return undefined;
+  }, [history, socket?.id]);
+
   useEffect(() => {
     const onKey = (e) => {
       if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
@@ -65,50 +94,63 @@ export default function Room({
   const uptime = sessionStart ? now - sessionStart : 0;
   const myShortId = socket?.id ? socket.id.slice(0, 7) : '—';
 
-  const transferStats = history.reduce(
-    (acc, it) => {
-      if (it.senderId === socket?.id) acc.tx++;
-      else acc.rx++;
-      if (it.type === 'file' && it.filesize) acc.bytes += it.filesize;
-      if (it.type === 'text' && it.payload) acc.bytes += it.payload.length;
-      return acc;
-    },
-    { tx: 0, rx: 0, bytes: 0 }
+  const transferStats = useMemo(
+    () =>
+      history.reduce(
+        (acc, it) => {
+          if (it.senderId === socket?.id) acc.tx++;
+          else acc.rx++;
+          if (it.type === 'file' && it.filesize) acc.bytes += it.filesize;
+          if (it.type === 'text' && it.payload) acc.bytes += it.payload.length;
+          return acc;
+        },
+        { tx: 0, rx: 0, bytes: 0 }
+      ),
+    [history, socket?.id]
   );
 
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className="relative min-h-screen flex flex-col">
+      <MeshGradient intensity="soft" className="opacity-50" />
+      <Scanlines opacity={0.03} />
+
       {/* Top bar */}
-      <header className="border-b border-border bg-surface/80 backdrop-blur">
+      <header className="relative z-10 border-b border-border glass-strong">
         <div className="flex items-center justify-between px-4 lg:px-6 py-2.5">
           <div className="flex items-center gap-3">
-            {/* Logo */}
             <div className="flex items-center gap-2">
-              <span className="font-mono text-accent text-lg leading-none">▲</span>
-              <span className="font-semibold tracking-tight font-mono">
-                instant<span className="text-accent">share</span>
+              <Logo />
+              <span className="font-display text-sm font-semibold tracking-tight">
+                instant<span className="text-cyan text-glow-cyan">share</span>
               </span>
-              <span className="font-mono text-[10px] text-text-secondary border border-border rounded px-1.5 py-0.5">
-                v1.0
+              <span className="font-mono text-[10px] uppercase tracking-[0.25em] text-text-dim border border-border rounded px-1.5 py-0.5">
+                v1.1
               </span>
             </div>
-            <span className="text-text-secondary font-mono text-xs">/</span>
+            <span className="text-text-dim font-mono text-xs">/</span>
 
             {/* Room code pill */}
             <button
               onClick={copyCode}
-              className="group flex items-center gap-2 px-2.5 py-1 bg-bg border border-border rounded hover:border-accent font-mono"
+              className="group flex items-center gap-2 px-2.5 py-1 bg-ink/60 border border-border rounded-btn hover:border-cyan/50 hover:shadow-glow-cyan-soft font-mono transition-all"
               title="Click to copy"
             >
-              <span className="text-accent text-xs">#</span>
+              <Hash className="h-3 w-3 text-cyan" />
               <span className="text-sm text-text-primary">{roomCode}</span>
-              <span className="text-[10px] uppercase tracking-widest text-text-secondary group-hover:text-accent">
-                {copied ? 'copied' : 'copy'}
+              <span className="text-[10px] uppercase tracking-[0.2em] text-text-dim group-hover:text-cyan transition-colors flex items-center gap-1">
+                {copied ? (
+                  <>
+                    <CheckCheck className="h-3 w-3" /> copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" /> copy
+                  </>
+                )}
               </span>
             </button>
           </div>
 
-          {/* Right cluster */}
           <div className="flex items-center gap-2">
             <StatusBadge
               peerConnected={peerConnected}
@@ -116,65 +158,71 @@ export default function Room({
             />
             <button
               onClick={() => setShowLog((v) => !v)}
-              className={`px-2 py-1 rounded border font-mono text-[11px] uppercase tracking-widest ${
+              className={`px-2 py-1 rounded-btn border font-mono text-[11px] uppercase tracking-[0.2em] transition-all ${
                 showLog
-                  ? 'bg-card border-accent text-accent'
-                  : 'bg-bg border-border text-text-secondary hover:text-text-primary'
+                  ? 'bg-card border-cyan/50 text-cyan shadow-glow-cyan-soft'
+                  : 'bg-ink/60 border-border text-text-dim hover:text-text-primary'
               }`}
               title="Toggle event log (`)"
             >
+              <TerminalIcon className="h-3 w-3 inline -mt-0.5 mr-1" />
               log <kbd className="ml-1">`</kbd>
             </button>
             <button
               onClick={leaveRoom}
-              className="px-2 py-1 rounded border bg-bg border-border text-text-secondary hover:text-danger hover:border-danger font-mono text-[11px] uppercase tracking-widest"
+              className="px-2 py-1 rounded-btn border bg-ink/60 border-border text-text-dim hover:text-magenta hover:border-magenta/50 hover:shadow-glow-magenta-soft font-mono text-[11px] uppercase tracking-[0.2em] transition-all flex items-center gap-1"
             >
+              <LogOut className="h-3 w-3" />
               leave
             </button>
           </div>
         </div>
 
-        {/* Sub-bar: peer cards + metrics */}
-        <div className="flex items-center gap-3 px-4 lg:px-6 py-2 border-t border-border bg-bg/40 overflow-x-auto">
+        {/* Sub-bar: peer wire + metrics */}
+        <div className="flex items-center gap-3 px-4 lg:px-6 py-2 border-t border-border bg-ink/40 overflow-x-auto">
           {/* You */}
-          <div className="flex items-center gap-2 px-2.5 py-1 bg-surface border border-border rounded font-mono text-[11px] shrink-0">
-            <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
-            <span className="text-text-secondary uppercase tracking-widest">peer</span>
-            <span className="text-cyan-400">{label}</span>
-            <span className="text-text-secondary">·</span>
-            <span className="text-text-secondary">you</span>
-            <span className="text-text-secondary">·</span>
-            <span className="text-text-secondary">#{myShortId}</span>
+          <div className="flex items-center gap-2 px-2.5 py-1 bg-card/50 border border-cyan/20 rounded-btn font-mono text-[11px] shrink-0">
+            <span className="h-1.5 w-1.5 rounded-full bg-cyan shadow-glow-cyan-soft" />
+            <span className="text-text-dim uppercase tracking-[0.2em]">peer</span>
+            <span className="text-cyan">{label}</span>
+            <span className="text-text-dim">·</span>
+            <span className="text-text-dim">you</span>
+            <span className="text-text-dim">·</span>
+            <span className="text-text-dim">#{myShortId}</span>
           </div>
+
+          {/* Wire */}
+          <PeerWire connected={peerConnected} latency={latency} burst={burst} />
 
           {/* Other */}
           <div
-            className={`flex items-center gap-2 px-2.5 py-1 bg-surface border rounded font-mono text-[11px] shrink-0 ${
-              peerConnected ? 'border-border' : 'border-border opacity-60'
+            className={`flex items-center gap-2 px-2.5 py-1 bg-card/50 border rounded-btn font-mono text-[11px] shrink-0 ${
+              peerConnected ? 'border-magenta/20' : 'border-border opacity-60'
             }`}
           >
             <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                peerConnected ? 'bg-fuchsia-400' : 'bg-text-secondary'
+              className={`h-1.5 w-1.5 rounded-full ${
+                peerConnected
+                  ? 'bg-magenta shadow-glow-magenta-soft'
+                  : 'bg-text-dim'
               }`}
             />
-            <span className="text-text-secondary uppercase tracking-widest">peer</span>
-            <span className={peerConnected ? 'text-fuchsia-400' : 'text-text-secondary'}>
+            <span className="text-text-dim uppercase tracking-[0.2em]">peer</span>
+            <span className={peerConnected ? 'text-magenta' : 'text-text-dim'}>
               {label === 'A' ? 'B' : 'A'}
             </span>
-            <span className="text-text-secondary">·</span>
-            <span className="text-text-secondary">
+            <span className="text-text-dim">·</span>
+            <span className="text-text-dim">
               {peerConnected ? 'online' : sessionEnded ? 'offline' : 'awaiting'}
             </span>
           </div>
 
           <div className="flex-1" />
 
-          {/* Metrics */}
           <Metric label="rtt" value={latency != null ? `${latency}ms` : '—'} />
           <Metric label="uptime" value={formatUptime(uptime)} />
-          <Metric label="tx" value={transferStats.tx} />
-          <Metric label="rx" value={transferStats.rx} />
+          <Metric label="tx" value={transferStats.tx} accent="cyan" />
+          <Metric label="rx" value={transferStats.rx} accent="magenta" />
           <Metric
             label="bytes"
             value={
@@ -189,7 +237,7 @@ export default function Room({
       </header>
 
       {/* Main */}
-      <main className="flex-1 flex flex-col lg:flex-row gap-3 p-3 lg:p-4 min-h-0">
+      <main className="relative z-10 flex-1 flex flex-col lg:flex-row gap-3 p-3 lg:p-4 min-h-0">
         <section className="flex-[3] min-h-[420px] lg:min-h-0 lg:basis-3/5 flex flex-col">
           <DropZone
             onSend={sendShareRequest}
@@ -210,20 +258,13 @@ export default function Room({
       </main>
 
       {/* Bottom status bar */}
-      <footer className="border-t border-border bg-surface/80 backdrop-blur px-4 lg:px-6 py-1.5 flex items-center justify-between font-mono text-[10px] uppercase tracking-widest text-text-secondary">
+      <footer className="relative z-10 border-t border-border glass px-4 lg:px-6 py-1.5 flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.25em] text-text-dim">
         <div className="flex items-center gap-3">
-          <span className="flex items-center gap-1.5">
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                connected ? 'bg-accent' : 'bg-danger'
-              }`}
-            />
-            {connected ? 'wss · connected' : 'disconnected'}
-          </span>
+          <Waveform connected={connected} />
           <span>·</span>
-          <span>encoding: base64</span>
+          <span>encoding · base64</span>
           <span>·</span>
-          <span>max: 50mb</span>
+          <span>cap · 50mb</span>
         </div>
         <div className="flex items-center gap-3">
           <span>
@@ -234,37 +275,94 @@ export default function Room({
 
       {/* Session-ended overlay */}
       {sessionEnded && (
-        <div className="fixed inset-0 z-40 bg-bg/85 backdrop-blur-sm flex items-center justify-center px-6">
-          <div className="bg-surface border border-danger/40 rounded-card p-6 max-w-md w-full font-mono shadow-2xl shadow-danger/10 animate-slideDown">
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          className="fixed inset-0 z-40 bg-ink/85 backdrop-blur-md flex items-center justify-center px-6"
+        >
+          <motion.div
+            initial={{ y: 12, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            transition={{ delay: 0.05 }}
+            className="glass-strong border border-magenta/40 rounded-card p-6 max-w-md w-full font-mono shadow-glow-magenta"
+          >
             <div className="flex items-center gap-2 mb-3">
-              <span className="w-2 h-2 rounded-full bg-danger animate-pulseDot" />
-              <span className="text-[11px] uppercase tracking-widest text-danger">
+              <span className="w-2 h-2 rounded-full bg-magenta animate-pulseDot shadow-glow-magenta-soft" />
+              <span className="text-[11px] uppercase tracking-[0.25em] text-magenta">
                 connection terminated
               </span>
             </div>
-            <pre className="text-text-primary text-[11px] leading-relaxed mb-4 bg-bg border border-border rounded-btn p-3 overflow-x-auto">{`> peer disconnected
+            <pre className="text-text-primary text-[11px] leading-relaxed mb-4 bg-ink/60 border border-border rounded-btn p-3 overflow-x-auto">{`> peer disconnected
 > session: ${roomCode}
-> uptime: ${formatUptime(uptime)}
+> uptime:  ${formatUptime(uptime)}
 > transfers: ${history.length}
 > state: cleared from memory`}</pre>
             <button
               onClick={leaveRoom}
-              className="w-full px-4 py-2 bg-accent text-bg font-medium rounded-btn hover:bg-green-400 text-sm"
+              className="w-full px-4 py-2 bg-cyan text-ink font-semibold rounded-btn hover:shadow-glow-cyan-strong text-sm transition-all uppercase tracking-[0.18em]"
             >
               return to start ↵
             </button>
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       )}
     </div>
   );
 }
 
-function Metric({ label, value }) {
+function Logo() {
   return (
-    <div className="flex items-center gap-1.5 px-2 py-1 bg-surface border border-border rounded font-mono text-[11px] shrink-0">
-      <span className="text-text-secondary uppercase tracking-widest">{label}</span>
-      <span className="text-text-primary tabular-nums">{value}</span>
+    <svg width="18" height="18" viewBox="0 0 32 32" fill="none" aria-hidden>
+      <path
+        d="M16 6 L26 24 L6 24 Z"
+        stroke="#00f0ff"
+        strokeWidth="2"
+        fill="none"
+        style={{ filter: 'drop-shadow(0 0 4px #00f0ff)' }}
+      />
+      <circle cx="16" cy="20" r="1.6" fill="#ff2e93" style={{ filter: 'drop-shadow(0 0 3px #ff2e93)' }} />
+    </svg>
+  );
+}
+
+function Metric({ label, value, accent }) {
+  const valColor =
+    accent === 'cyan'
+      ? 'text-cyan'
+      : accent === 'magenta'
+      ? 'text-magenta'
+      : 'text-text-primary';
+  return (
+    <div className="flex items-center gap-1.5 px-2 py-1 bg-card/50 border border-border rounded-btn font-mono text-[11px] shrink-0">
+      <span className="text-text-dim uppercase tracking-[0.2em]">{label}</span>
+      <span className={`tabular-nums ${valColor}`}>{value}</span>
     </div>
+  );
+}
+
+function Waveform({ connected }) {
+  // Simple animated bars indicating live socket
+  return (
+    <span className="flex items-center gap-2">
+      <span className="flex items-end gap-[2px] h-3">
+        {[0, 1, 2, 3, 4].map((i) => (
+          <span
+            key={i}
+            className={`w-[2px] rounded-sm ${
+              connected ? 'bg-cyan' : 'bg-text-dim'
+            }`}
+            style={{
+              height: connected ? `${30 + ((i * 13) % 70)}%` : '30%',
+              animation: connected
+                ? `pulseBar 0.8s ease-in-out ${i * 80}ms infinite alternate`
+                : 'none',
+              filter: connected ? 'drop-shadow(0 0 3px #00f0ff)' : 'none'
+            }}
+          />
+        ))}
+      </span>
+      <span>{connected ? 'wss · live' : 'disconnected'}</span>
+      <style>{`@keyframes pulseBar { from { transform: scaleY(0.4); } to { transform: scaleY(1); } }`}</style>
+    </span>
   );
 }
