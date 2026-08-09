@@ -27,6 +27,13 @@ const STATUS_META = {
     glyph: '◐',
     glow: 'shadow-glow-cyan-soft'
   },
+  queued: {
+    color: 'text-amber',
+    bg: 'bg-amber/10',
+    border: 'border-amber/30',
+    glyph: '⧗',
+    glow: 'shadow-glow-amber-soft'
+  },
   delivered: {
     color: 'text-lime',
     bg: 'bg-lime/10',
@@ -73,42 +80,65 @@ function base64ToBlob(base64, mimeType) {
   return new Blob([bytes], { type: mimeType || 'application/octet-stream' });
 }
 
-function HistoryItem({ item, isMine, isLast }) {
+function HistoryItem({ item, isMine, isLast, fetchPayload }) {
   const [copied, setCopied] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [fetchError, setFetchError] = useState(null);
   const meta = STATUS_META[item.status] || STATUS_META.pending;
   const shortId = item.id.slice(0, 7);
 
-  const handleDownload = () => {
-    if (!item.payload) return;
-    const blob = base64ToBlob(item.payload, item.mimeType);
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = item.filename || 'download';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
-
-  const handleCopy = async () => {
-    if (item.payload == null) return;
+  // History arrives without heavy payloads; pull them from the server on demand.
+  const resolvePayload = async () => {
+    if (item.payload != null) return item.payload;
+    if (!fetchPayload) throw new Error('Payload unavailable');
+    setBusy(true);
+    setFetchError(null);
     try {
-      await navigator.clipboard.writeText(item.payload);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      /* ignore */
+      return await fetchPayload(item.id);
+    } finally {
+      setBusy(false);
     }
   };
 
-  const canDownload = item.type === 'file' && item.status === 'delivered' && item.payload;
-  const canCopy = item.type === 'text' && item.status === 'delivered' && item.payload;
+  const handleDownload = async () => {
+    try {
+      const payload = await resolvePayload();
+      const blob = base64ToBlob(payload, item.mimeType);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = item.filename || 'download';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      setFetchError(err.message);
+    }
+  };
+
+  const handleCopy = async () => {
+    try {
+      const payload = await resolvePayload();
+      await navigator.clipboard.writeText(payload);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch (err) {
+      setFetchError(err.message);
+    }
+  };
+
+  const available = item.payload != null || item.hasPayload;
+  const settled = item.status === 'delivered';
+  const canDownload = item.type === 'file' && settled && available;
+  const canCopy = item.type === 'text' && settled && available;
+  const expired = settled && !available && item.status !== 'failed';
 
   let preview = '';
   if (item.type === 'text') {
     const txt = item.payload || '';
     preview = txt.length > 80 ? txt.slice(0, 80) + '…' : txt;
+    if (!txt && available) preview = `[${item.filesize || 0} chars · stored]`;
   }
 
   return (
@@ -194,16 +224,18 @@ function HistoryItem({ item, isMine, isLast }) {
             {canDownload && (
               <button
                 onClick={handleDownload}
-                className="px-2 py-0.5 text-[11px] font-mono bg-ink/60 border border-border rounded hover:border-cyan hover:text-cyan hover:shadow-glow-cyan-soft transition-all flex items-center gap-1"
+                disabled={busy}
+                className="px-2 py-0.5 text-[11px] font-mono bg-ink/60 border border-border rounded hover:border-cyan hover:text-cyan hover:shadow-glow-cyan-soft disabled:opacity-50 transition-all flex items-center gap-1"
               >
                 <Download className="h-3 w-3" />
-                get
+                {busy ? 'pulling…' : 'get'}
               </button>
             )}
             {canCopy && (
               <button
                 onClick={handleCopy}
-                className="px-2 py-0.5 text-[11px] font-mono bg-ink/60 border border-border rounded hover:border-cyan hover:text-cyan hover:shadow-glow-cyan-soft transition-all flex items-center gap-1"
+                disabled={busy}
+                className="px-2 py-0.5 text-[11px] font-mono bg-ink/60 border border-border rounded hover:border-cyan hover:text-cyan hover:shadow-glow-cyan-soft disabled:opacity-50 transition-all flex items-center gap-1"
               >
                 {copied ? (
                   <>
@@ -211,24 +243,36 @@ function HistoryItem({ item, isMine, isLast }) {
                   </>
                 ) : (
                   <>
-                    <CopyIcon className="h-3 w-3" /> copy
+                    <CopyIcon className="h-3 w-3" /> {busy ? 'pulling…' : 'copy'}
                   </>
                 )}
               </button>
             )}
+            {expired && (
+              <span
+                className="px-2 py-0.5 text-[11px] font-mono bg-ink/60 border border-border rounded text-text-dim"
+                title="Payload was evicted from server memory to free space"
+              >
+                expired
+              </span>
+            )}
           </div>
         </div>
+
+        {fetchError && (
+          <p className="mt-2 text-magenta text-[11px] font-mono">✗ {fetchError}</p>
+        )}
       </div>
     </div>
   );
 }
 
-export default function SessionHistory({ history, mySocketId }) {
+export default function SessionHistory({ history, mySocketId, myLabel, fetchPayload }) {
   const stats = history.reduce(
     (acc, it) => {
       acc.total++;
       if (it.status === 'delivered') acc.delivered++;
-      if (it.status === 'pending') acc.pending++;
+      if (it.status === 'pending' || it.status === 'queued') acc.pending++;
       if (it.status === 'declined' || it.status === 'cancelled' || it.status === 'failed') {
         acc.failed++;
       }
@@ -236,6 +280,10 @@ export default function SessionHistory({ history, mySocketId }) {
     },
     { total: 0, delivered: 0, pending: 0, failed: 0 }
   );
+
+  // Socket ids change across reconnects; the peer label is what stays stable.
+  const isMine = (item) =>
+    item.senderLabel != null ? item.senderLabel === myLabel : item.senderId === mySocketId;
 
   return (
     <div className="flex flex-col h-full glass border border-border rounded-card overflow-hidden">
@@ -271,8 +319,9 @@ export default function SessionHistory({ history, mySocketId }) {
           <HistoryItem
             key={item.id}
             item={item}
-            isMine={item.senderId === mySocketId}
+            isMine={isMine(item)}
             isLast={idx === history.length - 1}
+            fetchPayload={fetchPayload}
           />
         ))}
       </div>

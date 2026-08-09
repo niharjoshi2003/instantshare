@@ -31,16 +31,17 @@ export default function Room({
   socket,
   roomCode,
   label,
-  peerConnected,
-  peerEverConnected,
-  peerLeft,
+  peerStatus,
   history,
   sendShareRequest,
+  fetchPayload,
   leaveRoom,
   latency,
   sessionStart,
   logs,
-  connected
+  connected,
+  waking,
+  peerGraceUntil
 }) {
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(Date.now());
@@ -60,13 +61,13 @@ export default function Room({
     if (seenIds.current.has(latest.id)) return;
     seenIds.current.add(latest.id);
     if (latest.status === 'delivered' || latest.status === 'pending') {
-      const dir = latest.senderId === socket?.id ? 'tx' : 'rx';
+      const dir = latest.senderLabel === label ? 'tx' : 'rx';
       setBurst(dir);
       const t = setTimeout(() => setBurst(null), BURST_MS);
       return () => clearTimeout(t);
     }
     return undefined;
-  }, [history, socket?.id]);
+  }, [history, label]);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -90,7 +91,12 @@ export default function Room({
     }
   };
 
-  const sessionEnded = peerEverConnected && peerLeft && !peerConnected;
+  const peerConnected = peerStatus === 'online';
+  const peerReconnecting = peerStatus === 'reconnecting';
+  const sessionEnded = peerStatus === 'left';
+  const graceSeconds = peerGraceUntil
+    ? Math.max(0, Math.ceil((peerGraceUntil - now) / 1000))
+    : null;
   const uptime = sessionStart ? now - sessionStart : 0;
   const myShortId = socket?.id ? socket.id.slice(0, 7) : '—';
 
@@ -98,15 +104,15 @@ export default function Room({
     () =>
       history.reduce(
         (acc, it) => {
-          if (it.senderId === socket?.id) acc.tx++;
+          if (it.senderLabel === label) acc.tx++;
           else acc.rx++;
           if (it.type === 'file' && it.filesize) acc.bytes += it.filesize;
-          if (it.type === 'text' && it.payload) acc.bytes += it.payload.length;
+          if (it.type === 'text' && it.filesize) acc.bytes += it.filesize;
           return acc;
         },
         { tx: 0, rx: 0, bytes: 0 }
       ),
-    [history, socket?.id]
+    [history, label]
   );
 
   return (
@@ -152,10 +158,7 @@ export default function Room({
           </div>
 
           <div className="flex items-center gap-2">
-            <StatusBadge
-              peerConnected={peerConnected}
-              peerLeft={peerLeft && peerEverConnected}
-            />
+            <StatusBadge peerStatus={peerStatus} graceSeconds={graceSeconds} />
             <button
               onClick={() => setShowLog((v) => !v)}
               className={`px-2 py-1 rounded-btn border font-mono text-[11px] uppercase tracking-[0.2em] transition-all ${
@@ -197,23 +200,43 @@ export default function Room({
           {/* Other */}
           <div
             className={`flex items-center gap-2 px-2.5 py-1 bg-card/50 border rounded-btn font-mono text-[11px] shrink-0 ${
-              peerConnected ? 'border-magenta/20' : 'border-border opacity-60'
+              peerConnected
+                ? 'border-magenta/20'
+                : peerReconnecting
+                ? 'border-amber/40'
+                : 'border-border opacity-60'
             }`}
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${
                 peerConnected
                   ? 'bg-magenta shadow-glow-magenta-soft'
+                  : peerReconnecting
+                  ? 'bg-amber shadow-glow-amber-soft animate-pulseDot'
                   : 'bg-text-dim'
               }`}
             />
             <span className="text-text-dim uppercase tracking-[0.2em]">peer</span>
-            <span className={peerConnected ? 'text-magenta' : 'text-text-dim'}>
+            <span
+              className={
+                peerConnected
+                  ? 'text-magenta'
+                  : peerReconnecting
+                  ? 'text-amber'
+                  : 'text-text-dim'
+              }
+            >
               {label === 'A' ? 'B' : 'A'}
             </span>
             <span className="text-text-dim">·</span>
-            <span className="text-text-dim">
-              {peerConnected ? 'online' : sessionEnded ? 'offline' : 'awaiting'}
+            <span className={peerReconnecting ? 'text-amber tabular-nums' : 'text-text-dim'}>
+              {peerConnected
+                ? 'online'
+                : peerReconnecting
+                ? `reconnecting ${graceSeconds ?? 0}s`
+                : sessionEnded
+                ? 'offline'
+                : 'awaiting'}
             </span>
           </div>
 
@@ -236,18 +259,48 @@ export default function Room({
         </div>
       </header>
 
+      {/* Link-state banner */}
+      {(!connected || peerReconnecting) && !sessionEnded && (
+        <div
+          className={`relative z-10 px-4 lg:px-6 py-1.5 border-b font-mono text-[11px] flex items-center gap-2 ${
+            connected
+              ? 'bg-amber/10 border-amber/30 text-amber'
+              : 'bg-magenta/10 border-magenta/30 text-magenta'
+          }`}
+        >
+          <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulseDot" />
+          {!connected ? (
+            <span>
+              link lost · reconnecting…{' '}
+              {waking && <span className="opacity-70">server may be waking up (~1 min)</span>}
+            </span>
+          ) : (
+            <span>
+              peer {label === 'A' ? 'B' : 'A'} dropped · holding session for{' '}
+              <span className="tabular-nums">{graceSeconds ?? 0}s</span> · new transfers
+              will queue
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Main */}
       <main className="relative z-10 flex-1 flex flex-col lg:flex-row gap-3 p-3 lg:p-4 min-h-0">
         <section className="flex-[3] min-h-[420px] lg:min-h-0 lg:basis-3/5 flex flex-col">
           <DropZone
             onSend={sendShareRequest}
             peerConnected={peerConnected}
-            disabled={!peerConnected || sessionEnded}
+            disabled={!connected || sessionEnded || peerStatus === 'none'}
           />
         </section>
         <section className="flex-[2] min-h-[300px] lg:min-h-0 lg:basis-2/5 flex flex-col gap-3 min-w-0">
           <div className={`${showLog ? 'flex-1' : 'flex-[2]'} min-h-0 transition-all`}>
-            <SessionHistory history={history} mySocketId={socket?.id} myLabel={label} />
+            <SessionHistory
+              history={history}
+              mySocketId={socket?.id}
+              myLabel={label}
+              fetchPayload={fetchPayload}
+            />
           </div>
           {showLog && (
             <div className="flex-1 min-h-[180px]">

@@ -15,7 +15,15 @@ const BOOT_LINES = [
   { t: '04', label: 'awaiting handshake', ok: false }
 ];
 
-export default function RoomJoin({ onCreate, onJoin, error, clearError, connected, onBack }) {
+export default function RoomJoin({
+  onCreate,
+  onJoin,
+  error,
+  clearError,
+  connected,
+  waking,
+  onBack
+}) {
   const [mode, setMode] = useState('choose');
   const [code, setCode] = useState('');
   const [bootIdx, setBootIdx] = useState(0);
@@ -274,7 +282,11 @@ export default function RoomJoin({ onCreate, onJoin, error, clearError, connecte
         <div className="flex items-center justify-between mt-4 px-1 font-mono text-[10px] uppercase tracking-[0.25em] text-text-dim">
           <span className="flex items-center gap-2">
             <span className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-cyan shadow-glow-cyan-soft' : 'bg-magenta'}`} />
-            {connected ? 'wss · connected' : 'connecting…'}
+            {connected
+              ? 'wss · connected'
+              : waking
+              ? 'waking server · up to 1 min'
+              : 'connecting…'}
           </span>
           <span className="hidden sm:inline">
             press <kbd>C</kbd> create · <kbd>J</kbd> join

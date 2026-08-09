@@ -70,6 +70,8 @@ export default {
         'glow-magenta-strong':
           '0 0 24px rgba(255,46,147,0.55), 0 0 60px rgba(255,46,147,0.28), inset 0 0 12px rgba(255,46,147,0.18)',
         'glow-lime': '0 0 16px rgba(0,255,136,0.35)',
+        'glow-amber': '0 0 16px rgba(255,210,74,0.35)',
+        'glow-amber-soft': '0 0 14px rgba(255,210,74,0.22)',
         'neon-edge':
           'inset 0 0 0 1px rgba(0,240,255,0.25), 0 0 18px rgba(0,240,255,0.10)'
       },

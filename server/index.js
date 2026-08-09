@@ -33,14 +33,32 @@ const io = new Server(server, {
     origin: corsOrigin,
     methods: ['GET', 'POST']
   },
-  maxHttpBufferSize: 50 * 1024 * 1024 // 50MB
+  maxHttpBufferSize: 50 * 1024 * 1024, // 50MB
+  // Defaults (25s/20s) hang up on connections that are merely slow or briefly
+  // stalled. The wider timeout rides those out; genuine drops are handled by
+  // the peer grace window instead.
+  pingInterval: 25000,
+  pingTimeout: 60000,
+  // Fast path for short blips: restores socket.id, rooms and missed packets.
+  // Recovery is best-effort, so room:rejoin remains the reliable fallback.
+  connectionStateRecovery: {
+    maxDisconnectionDuration: roomManager.GRACE_MS,
+    skipMiddlewares: true
+  }
 });
 
 // Map<roomCode, Room>
 const rooms = new Map();
 
 app.get('/health', (req, res) => {
-  res.json({ ok: true, rooms: rooms.size });
+  res.json({
+    ok: true,
+    rooms: rooms.size,
+    peers: [...rooms.values()].reduce(
+      (n, r) => n + Object.keys(r.peers).length,
+      0
+    )
+  });
 });
 
 if (IS_PROD) {
@@ -52,7 +70,7 @@ if (IS_PROD) {
 }
 
 io.on('connection', (socket) => {
-  console.log(`[connect] ${socket.id}`);
+  console.log(`[connect] ${socket.id}${socket.recovered ? ' (recovered)' : ''}`);
 
   socket.on('room:create', ({ roomCode } = {}) => {
     let code = roomCode;
@@ -62,7 +80,10 @@ io.on('connection', (socket) => {
         code = roomManager.generateRoomCode();
       } while (rooms.has(code));
     } else if (rooms.has(code)) {
-      socket.emit('room:error', { message: 'Room already exists.' });
+      socket.emit('room:error', {
+        message: 'Room already exists.',
+        code: 'ROOM_EXISTS'
+      });
       return;
     }
     roomManager.createRoom(rooms, code);
@@ -71,10 +92,26 @@ io.on('connection', (socket) => {
 
   socket.on('room:join', ({ roomCode } = {}) => {
     if (!roomCode || typeof roomCode !== 'string') {
-      socket.emit('room:error', { message: 'Invalid room code.' });
+      socket.emit('room:error', {
+        message: 'Invalid room code.',
+        code: 'INVALID_CODE'
+      });
       return;
     }
     roomManager.joinRoom(io, socket, roomCode.trim().toLowerCase(), rooms);
+  });
+
+  socket.on('room:rejoin', ({ roomCode, token } = {}) => {
+    const resumed = roomManager.rejoinRoom(
+      io,
+      socket,
+      { roomCode: roomCode && roomCode.trim().toLowerCase(), token },
+      rooms
+    );
+    if (resumed) {
+      console.log(`[rejoin] ${socket.id} -> ${resumed.room.roomCode}`);
+      transferHandler.flushQueue(io, resumed.room, resumed.slot);
+    }
   });
 
   socket.on('share:request', ({ transferItem } = {}) => {
@@ -82,16 +119,39 @@ io.on('connection', (socket) => {
     transferHandler.handleShareRequest(io, socket, rooms, transferItem);
   });
 
+  socket.on('share:fetch', ({ itemId } = {}, ack) => {
+    if (!itemId) return;
+    transferHandler.handleFetchRequest(io, socket, rooms, itemId, ack);
+  });
+
+  socket.on('ping:rtt', (ack) => {
+    if (typeof ack === 'function') ack(Date.now());
+  });
+
   socket.on('room:leave', () => {
     roomManager.leaveRoom(io, socket, rooms);
   });
 
-  socket.on('disconnect', () => {
-    console.log(`[disconnect] ${socket.id}`);
-    roomManager.leaveRoom(io, socket, rooms);
+  socket.on('disconnect', (reason) => {
+    console.log(`[disconnect] ${socket.id} · ${reason}`);
+    roomManager.handleDisconnect(io, socket, rooms);
   });
 });
 
 server.listen(PORT, () => {
   console.log(`InstantShare server listening on http://localhost:${PORT}`);
 });
+
+// Hosts replace instances on deploy; tell clients so they reconnect promptly
+// instead of waiting for a ping timeout.
+function shutdown(signal) {
+  console.log(`[shutdown] ${signal}`);
+  io.emit('server:shutdown', { message: 'Server is restarting.' });
+  io.close(() => {
+    server.close(() => process.exit(0));
+  });
+  setTimeout(() => process.exit(0), 5000).unref();
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

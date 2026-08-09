@@ -64,10 +64,17 @@ export default function App() {
     return <Landing onLaunch={launchApp} />;
   }
 
+  // A refresh or a dropped link resumes the room from the stored session token,
+  // so hold the screen briefly instead of flashing the join form.
+  if (!s.roomCode && s.resuming) {
+    return <ResumingScreen waking={s.waking} />;
+  }
+
   if (!s.roomCode) {
     return (
       <RoomJoin
         connected={s.connected}
+        waking={s.waking}
         onCreate={s.createRoom}
         onJoin={s.joinRoom}
         error={s.error}
@@ -82,16 +89,41 @@ export default function App() {
       socket={s.socket}
       roomCode={s.roomCode}
       label={s.label}
-      peerConnected={s.peerConnected}
-      peerEverConnected={s.peerEverConnected}
-      peerLeft={s.peerLeft}
+      peerStatus={s.peerStatus}
+      peerGraceUntil={s.peerGraceUntil}
       history={s.history}
       sendShareRequest={s.sendShareRequest}
+      fetchPayload={s.fetchPayload}
       leaveRoom={s.leaveRoom}
       latency={s.latency}
       sessionStart={s.sessionStart}
       logs={s.logs}
       connected={s.connected}
+      waking={s.waking}
     />
+  );
+}
+
+function ResumingScreen({ waking }) {
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-ink px-6">
+      <div className="font-mono text-center">
+        <div className="flex items-center justify-center gap-1.5 mb-4">
+          {[0, 1, 2].map((i) => (
+            <span
+              key={i}
+              className="h-2 w-2 rounded-full bg-cyan shadow-glow-cyan-soft animate-pulseDot"
+              style={{ animationDelay: `${i * 160}ms` }}
+            />
+          ))}
+        </div>
+        <p className="text-text-primary text-sm">restoring session…</p>
+        <p className="text-text-dim text-[11px] mt-2">
+          {waking
+            ? '// server is waking up, this can take a minute'
+            : '// reclaiming your room'}
+        </p>
+      </div>
+    </div>
   );
 }

@@ -10,7 +10,8 @@ InstantShare pairs two browsers in a room and relays files (up to 50 MB) and tex
 2. A second device joins with that code (a room holds a maximum of two peers, labelled `A` and `B`).
 3. Drag-and-drop a file or type text; it is relayed straight to the other peer.
 4. The receiver gets a **Download** (file) or **Copy** (text) action in the session history.
-5. Close the tab or leave, and the room is cleaned up automatically.
+5. If a device drops (sleep, flaky wifi, page refresh), it has **60 seconds** to reconnect and resume the same slot, with the session history intact.
+6. Press **Leave** — or let the grace window expire — and the room is cleaned up automatically.
 
 The app has two surfaces: a marketing landing page and the app itself (reachable via **Launch the app** or `?app=1`).
 
@@ -21,14 +22,33 @@ InstantShare is a **server-mediated relay**, not browser-to-browser P2P — payl
 ```text
 React client (Vite, 5173)  <── Socket.IO ──>  Express + Socket.IO server (3001)
                                                  In-memory Map<roomCode, Room>
-                                                   peers: { A, B }
+                                                   peers: { A: Slot, B: Slot }
                                                    history: TransferItem[]
+                                                   payloadBytes: number
+
+Slot = { label, token, socketId, status, queue[], graceTimer }
 ```
 
 - Files are read client-side with `FileReader.readAsDataURL` (base64) and sent as a single payload.
 - The server sets `maxHttpBufferSize` to 50 MB to match the client-side size cap.
 - There is **no accept/decline step** — transfers are delivered immediately and appended to per-room history.
-- On disconnect, pending transfers are cancelled and in-flight items from the leaver are marked `failed` (no silent drops).
+
+### Surviving disconnects
+
+Peers are **sessions, not sockets**. Slots are keyed by label (`A`/`B`) because socket ids change on every reconnect.
+
+- On join the server issues a random **rejoin token**; the client keeps it in `sessionStorage` and replays it via `room:rejoin` on every reconnect. This covers dropped links, laptops waking from sleep, and plain page refreshes.
+- An unexpected disconnect starts a **60 s grace window** rather than ending the room. The slot is reserved (a stranger with the code gets `ROOM_FULL`), and the peer sees `reconnecting` with a countdown instead of "session ended".
+- Transfers sent during the window are **queued** (max 5 items / 25 MB) and flushed on reconnect. If the window expires, they are marked `failed` — never silently dropped.
+- The room — and its history — is destroyed once no slot remains, so history survives only while someone still holds the room.
+- Socket.IO's `connectionStateRecovery` is enabled as a fast path for short blips; the token rejoin is the reliable fallback, since recovery is best-effort.
+
+### Memory
+
+Base64 inflates payloads by ~33 %, so a 50 MB file costs ~67 MB of server RAM. To keep history available without exhausting a small instance:
+
+- `session:history` ships **metadata only**; file payloads (and text over 64 KB) are pulled on demand via `share:fetch`.
+- Each room has a **100 MB payload budget**. Over it, the oldest payloads are evicted (metadata is kept and the UI shows `expired`).
 
 ## Tech stack
 
@@ -45,21 +65,31 @@ React client (Vite, 5173)  <── Socket.IO ──>  Express + Socket.IO server
 | --- | --- |
 | `room:create` | `{ roomCode? }` |
 | `room:join` | `{ roomCode }` |
+| `room:rejoin` | `{ roomCode, token }` |
 | `share:request` | `{ transferItem }` |
+| `share:fetch` | `{ itemId }` → ack `{ payload }` or `{ error }` |
+| `ping:rtt` | ack-only, used for the latency readout |
 | `room:leave` | — |
 
 **Server → Client**
 
 | Event | Payload |
 | --- | --- |
-| `room:joined` | `{ roomCode, label, peers }` |
-| `session:history` | `{ history }` |
+| `room:joined` | `{ roomCode, label, token, peers, resumed }` |
+| `session:history` | `{ history }` (payloads stripped) |
 | `room:peer_joined` | `{ label }` |
-| `room:peer_left` | `{ label }` |
+| `room:peer_disconnected` | `{ label, graceMs }` |
+| `room:peer_reconnected` | `{ label }` |
+| `room:peer_left` | `{ label, reason }` — `left` or `timeout` |
 | `share:delivered` | `{ transferItem }` |
-| `room:error` | `{ message }` |
+| `share:status` | `{ ids, status }` — `queued` / `delivered` / `failed` |
+| `share:expired` | `{ ids }` — payloads evicted from server memory |
+| `room:error` | `{ message, code }` |
+| `server:shutdown` | `{ message }` — sent on SIGTERM so clients reconnect promptly |
 
-A `transferItem` carries `id`, `type` (`file`/`text`), `payload` (base64 or text), `filename`, `filesize`, `mimeType`, `timestamp`, and a server-assigned `status`.
+A `transferItem` carries `id`, `type` (`file`/`text`), `payload` (base64 or text), `filename`, `filesize`, `mimeType`, `timestamp`, `senderLabel`, and a server-assigned `status` (`pending` → `queued` → `delivered` / `failed`). In history, `payload` is `null` and `hasPayload` indicates whether it can still be fetched.
+
+Error `code`s worth handling: `ROOM_NOT_FOUND`, `ROOM_FULL`, `SESSION_EXPIRED`, `SESSION_TAKEN_OVER`, `QUEUE_FULL`, `NO_PEER`.
 
 ## Run locally
 
@@ -102,6 +132,8 @@ Vercel cannot host a long-lived WebSocket server, so deploy the pieces separatel
 | `PORT` | server | `3001` | Server port |
 | `NODE_ENV` | server | `development` | `production` serves built client |
 | `CLIENT_ORIGIN` | server | `*` in prod | Comma-separated allowed CORS origins |
+| `PEER_GRACE_MS` | server | `60000` | How long a dropped peer keeps its slot |
+| `ROOM_PAYLOAD_BUDGET` | server | `104857600` | Per-room payload memory cap in bytes |
 | `VITE_SERVER_URL` | client (build-time) | `http://localhost:3001` on localhost | Public URL of the Socket.IO server (required for production builds) |
 
 ## Project structure
@@ -123,9 +155,15 @@ instantshare/
 
 ## Design decisions
 
-- **Session-only state (no DB):** privacy-first and zero operational overhead; the tradeoff is no history after disconnect.
+- **Session-only state (no DB):** privacy-first and zero operational overhead; the tradeoff is that a server restart or deploy wipes every room, since rooms live in a plain `Map`.
 - **Relay over true P2P:** simpler connection reliability for the MVP; the tradeoff is bandwidth passing through the server and a conservative 50 MB cap.
 - **Explicit failed-transfer state:** avoids silent data loss when a peer drops mid-transfer.
+- **Grace window over instant teardown:** a dropped socket is usually a blip, not an exit. Only the Leave button ends a session immediately.
+- **Metadata-first history:** rejoining costs a few kilobytes instead of re-sending every file that was ever shared.
+
+### Deploying on a free tier
+
+Render free instances spin down after 15 minutes without inbound traffic — WebSocket messages now count, so an open room keeps the instance awake, but the first connect after an idle period takes about a minute (the client shows a "waking up" hint). Instance restarts and deploys drop all rooms regardless of the grace window.
 
 ## Roadmap
 
