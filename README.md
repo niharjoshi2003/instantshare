@@ -85,6 +85,7 @@ Base64 inflates payloads by ~33 %, so a 50 MB file costs ~67 MB of server RAM. T
 | `share:status` | `{ ids, status }` — `queued` / `delivered` / `failed` |
 | `share:expired` | `{ ids }` — payloads evicted from server memory |
 | `room:error` | `{ message, code }` |
+| `server:hello` | `{ codeWords }` — word lists the join screen uses to auto-insert code separators |
 | `server:shutdown` | `{ message }` — sent on SIGTERM so clients reconnect promptly |
 
 A `transferItem` carries `id`, `type` (`file`/`text`), `payload` (base64 or text), `filename`, `filesize`, `mimeType`, `timestamp`, `senderLabel`, and a server-assigned `status` (`pending` → `queued` → `delivered` / `failed`). In history, `payload` is `null` and `hasPayload` indicates whether it can still be fetched.

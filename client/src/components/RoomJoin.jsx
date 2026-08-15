@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ArrowLeft, ArrowRight, Hash, Plus, Terminal } from 'lucide-react';
 import NeonButton from './ui/NeonButton.jsx';
@@ -6,6 +6,15 @@ import MeshGradient from './ui/MeshGradient.jsx';
 import Scanlines from './ui/Scanlines.jsx';
 import CursorGlow from './ui/CursorGlow.jsx';
 import PeerConnectionViz from './ui/PeerConnectionViz.jsx';
+import {
+  buildCode,
+  caretAfterFormat,
+  extractCode,
+  isCompleteCode
+} from '../lib/roomCode.js';
+
+// Long enough to fix a typo before the code submits itself.
+const AUTO_SUBMIT_MS = 450;
 
 const BOOT_LINES = [
   { t: '00', label: 'init transport · websocket', ok: true },
@@ -22,18 +31,89 @@ export default function RoomJoin({
   clearError,
   connected,
   waking,
+  codeWords,
   onBack
 }) {
   const [mode, setMode] = useState('choose');
   const [code, setCode] = useState('');
   const [bootIdx, setBootIdx] = useState(0);
   const inputRef = useRef(null);
+  const caretRef = useRef(null);
+  const submittedRef = useRef(null);
+
+  const adjectives = useMemo(() => codeWords?.adjectives || [], [codeWords]);
+  const nouns = useMemo(() => codeWords?.nouns || [], [codeWords]);
+  const complete = isCompleteCode(code);
 
   useEffect(() => {
     if (bootIdx >= BOOT_LINES.length) return undefined;
     const t = setTimeout(() => setBootIdx((i) => i + 1), 240);
     return () => clearTimeout(t);
   }, [bootIdx]);
+
+  const openJoin = useCallback(
+    (initial = '') => {
+      setMode('join');
+      setCode(initial);
+      clearError?.();
+    },
+    [clearError]
+  );
+
+  // Land in the field ready to type — no click required.
+  useEffect(() => {
+    if (mode !== 'join') return;
+    const el = inputRef.current;
+    if (!el) return;
+    el.focus();
+    const end = el.value.length;
+    el.setSelectionRange(end, end);
+  }, [mode]);
+
+  // Reformatting rewrites the value, so put the caret back where it belongs.
+  useEffect(() => {
+    const target = caretRef.current;
+    caretRef.current = null;
+    if (target == null || !inputRef.current) return;
+    const pos = target === 'end' ? inputRef.current.value.length : target;
+    inputRef.current.setSelectionRange(pos, pos);
+  }, [code]);
+
+  const applyCode = (raw, { deleting = false, caret = 'end' } = {}) => {
+    caretRef.current = caret;
+    setCode(buildCode(raw, adjectives, nouns, { trailing: !deleting }));
+    clearError?.();
+  };
+
+  const handleChange = (e) => {
+    const el = e.target;
+    const value = el.value;
+    const caret = el.selectionStart ?? value.length;
+    const deleting = Boolean(e.nativeEvent?.inputType?.startsWith('delete'));
+    const atEnd = caret >= value.length;
+
+    if (atEnd) {
+      applyCode(value, { deleting });
+      return;
+    }
+
+    // Mid-string edit: keep the caret anchored to the character it was next to.
+    const before = value.slice(0, caret).replace(/[^a-z0-9]/gi, '').length;
+    const next = buildCode(value, adjectives, nouns, { trailing: !deleting });
+    caretRef.current = caretAfterFormat(next, before);
+    setCode(next);
+    clearError?.();
+  };
+
+  // Pasting a chat message or a link should still find the code inside it.
+  const handlePaste = (e) => {
+    const text = e.clipboardData?.getData('text');
+    if (!text) return;
+    const found = extractCode(text, adjectives, nouns);
+    if (!found) return;
+    e.preventDefault();
+    applyCode(found);
+  };
 
   useEffect(() => {
     const onKey = (e) => {
@@ -44,8 +124,7 @@ export default function RoomJoin({
           onCreate();
         } else if (e.key === 'j' || e.key === 'J') {
           e.preventDefault();
-          setMode('join');
-          setTimeout(() => inputRef.current?.focus(), 50);
+          openJoin();
         }
       } else if (mode === 'join' && e.key === 'Escape') {
         setMode('choose');
@@ -55,12 +134,48 @@ export default function RoomJoin({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [mode, onCreate, clearError]);
+  }, [mode, onCreate, clearError, openJoin]);
+
+  // Paste a code straight onto the landing screen and skip the menu entirely.
+  useEffect(() => {
+    if (mode !== 'choose') return undefined;
+    const onPaste = (e) => {
+      const found = extractCode(e.clipboardData?.getData('text'), adjectives, nouns);
+      if (!found) return;
+      e.preventDefault();
+      openJoin(found);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [mode, adjectives, nouns, openJoin]);
+
+  const submit = useCallback(
+    (value) => {
+      const trimmed = String(value).trim().toLowerCase();
+      if (!trimmed || submittedRef.current === trimmed) return;
+      submittedRef.current = trimmed;
+      onJoin(trimmed);
+    },
+    [onJoin]
+  );
+
+  // A finished code doesn't need a button press — this is the OTP pattern.
+  useEffect(() => {
+    if (mode !== 'join' || !complete || !connected) return undefined;
+    const id = setTimeout(() => submit(code), AUTO_SUBMIT_MS);
+    return () => clearTimeout(id);
+  }, [mode, code, complete, connected, submit]);
+
+  // Let a corrected code through after the server rejected the previous one.
+  useEffect(() => {
+    if (error) submittedRef.current = null;
+  }, [error]);
 
   const handleJoin = (e) => {
     e.preventDefault();
     if (!code.trim()) return;
-    onJoin(code.trim().toLowerCase());
+    submittedRef.current = null;
+    submit(code);
   };
 
   return (
@@ -187,15 +302,11 @@ export default function RoomJoin({
                   accent="cyan"
                 />
                 <ActionRow
-                  onClick={() => {
-                    setMode('join');
-                    clearError?.();
-                    setTimeout(() => inputRef.current?.focus(), 50);
-                  }}
+                  onClick={() => openJoin()}
                   disabled={!connected}
                   icon={<Hash className="h-4 w-4" />}
                   label="join existing room"
-                  hint="enter shared code"
+                  hint="type or paste the code"
                   shortcut="J"
                   accent="magenta"
                 />
@@ -219,16 +330,28 @@ export default function RoomJoin({
                     ref={inputRef}
                     type="text"
                     value={code}
-                    onChange={(e) => {
-                      setCode(e.target.value);
-                      clearError?.();
-                    }}
+                    onChange={handleChange}
+                    onPaste={handlePaste}
                     placeholder="wolf-river-42"
                     spellCheck={false}
                     autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    enterKeyHint="go"
+                    maxLength={32}
+                    aria-label="room code"
                     className="flex-1 bg-transparent text-text-primary placeholder:text-text-dim focus:outline-none font-mono"
                   />
+                  {complete && (
+                    <span className="shrink-0 font-mono text-[10px] uppercase tracking-[0.2em] text-lime">
+                      ✓ joining
+                    </span>
+                  )}
                 </div>
+                <p className="text-text-dim text-[11px] font-mono">
+                  // dashes are added for you · <kbd>Ctrl</kbd>+<kbd>V</kbd> to paste ·{' '}
+                  <kbd>Enter</kbd> to join
+                </p>
                 {error && (
                   <motion.p
                     initial={{ opacity: 0 }}
@@ -289,7 +412,16 @@ export default function RoomJoin({
               : 'connecting…'}
           </span>
           <span className="hidden sm:inline">
-            press <kbd>C</kbd> create · <kbd>J</kbd> join
+            {mode === 'choose' ? (
+              <>
+                press <kbd>C</kbd> create · <kbd>J</kbd> join · <kbd>Ctrl</kbd>+<kbd>V</kbd>{' '}
+                paste code
+              </>
+            ) : (
+              <>
+                <kbd>Enter</kbd> join · <kbd>Esc</kbd> back
+              </>
+            )}
           </span>
         </div>
       </motion.div>

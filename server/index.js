@@ -72,6 +72,11 @@ if (IS_PROD) {
 io.on('connection', (socket) => {
   console.log(`[connect] ${socket.id}${socket.recovered ? ' (recovered)' : ''}`);
 
+  // The client uses these to auto-complete the separators as a code is typed.
+  socket.emit('server:hello', {
+    codeWords: { adjectives: roomManager.ADJECTIVES, nouns: roomManager.NOUNS }
+  });
+
   socket.on('room:create', ({ roomCode } = {}) => {
     let code = roomCode;
     if (!code) {

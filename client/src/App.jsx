@@ -75,6 +75,7 @@ export default function App() {
       <RoomJoin
         connected={s.connected}
         waking={s.waking}
+        codeWords={s.codeWords}
         onCreate={s.createRoom}
         onJoin={s.joinRoom}
         error={s.error}

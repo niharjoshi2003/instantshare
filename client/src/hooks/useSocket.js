@@ -62,6 +62,7 @@ export default function useSocket() {
   const [latency, setLatency] = useState(null);
   const [sessionStart, setSessionStart] = useState(null);
   const [logs, setLogs] = useState([]);
+  const [codeWords, setCodeWords] = useState({ adjectives: [], nouns: [] });
 
   const log = useCallback((level, message) => {
     setLogs((l) => {
@@ -139,6 +140,10 @@ export default function useSocket() {
 
     socket.on('server:shutdown', ({ message }) => {
       log('warn', `server: ${message || 'restarting'}`);
+    });
+
+    socket.on('server:hello', ({ codeWords }) => {
+      if (codeWords?.adjectives?.length) setCodeWords(codeWords);
     });
 
     socket.on('room:joined', ({ roomCode, label, token, peers, resumed }) => {
@@ -418,6 +423,7 @@ export default function useSocket() {
     latency,
     sessionStart,
     logs,
+    codeWords,
     createRoom,
     joinRoom,
     sendShareRequest,

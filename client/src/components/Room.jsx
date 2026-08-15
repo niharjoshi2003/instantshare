@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   Copy,
@@ -48,6 +48,8 @@ export default function Room({
   const [showLog, setShowLog] = useState(false);
   const [burst, setBurst] = useState(null);
   const seenIds = useRef(new Set());
+  const codeRef = useRef(null);
+  const focusedCode = useRef(false);
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
@@ -69,27 +71,38 @@ export default function Room({
     return undefined;
   }, [history, label]);
 
+  const copyCode = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(roomCode);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      /* clipboard blocked — the code is still on screen to read */
+    }
+  }, [roomCode]);
+
   useEffect(() => {
     const onKey = (e) => {
       if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
       if (e.key === '`') {
         e.preventDefault();
         setShowLog((v) => !v);
+      } else if ((e.key === 'c' || e.key === 'C') && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        copyCode();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [copyCode]);
 
-  const copyCode = async () => {
-    try {
-      await navigator.clipboard.writeText(roomCode);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      /* ignore */
-    }
-  };
+  // While you're waiting to be joined, the code is the only thing you need —
+  // park focus on it so Enter copies without hunting for the mouse.
+  useEffect(() => {
+    if (focusedCode.current || peerStatus !== 'none' || !codeRef.current) return;
+    focusedCode.current = true;
+    codeRef.current.focus();
+  }, [peerStatus]);
 
   const peerConnected = peerStatus === 'online';
   const peerReconnecting = peerStatus === 'reconnecting';
@@ -137,13 +150,14 @@ export default function Room({
 
             {/* Room code pill */}
             <button
+              ref={codeRef}
               onClick={copyCode}
-              className="group flex items-center gap-2 px-2.5 py-1 bg-ink/60 border border-border rounded-btn hover:border-cyan/50 hover:shadow-glow-cyan-soft font-mono transition-all"
-              title="Click to copy"
+              className="group flex items-center gap-2 px-2.5 py-1 bg-ink/60 border border-border rounded-btn hover:border-cyan/50 hover:shadow-glow-cyan-soft focus:outline-none focus-visible:border-cyan focus-visible:shadow-glow-cyan font-mono transition-all"
+              title="Copy room code (C, or Enter while focused)"
             >
               <Hash className="h-3 w-3 text-cyan" />
               <span className="text-sm text-text-primary">{roomCode}</span>
-              <span className="text-[10px] uppercase tracking-[0.2em] text-text-dim group-hover:text-cyan transition-colors flex items-center gap-1">
+              <span className="text-[10px] uppercase tracking-[0.2em] text-text-dim group-hover:text-cyan group-focus-visible:text-cyan transition-colors flex items-center gap-1">
                 {copied ? (
                   <>
                     <CheckCheck className="h-3 w-3" /> copied
@@ -155,6 +169,12 @@ export default function Room({
                 )}
               </span>
             </button>
+
+            {peerStatus === 'none' && (
+              <span className="hidden md:inline font-mono text-[10px] uppercase tracking-[0.2em] text-text-dim">
+                ← {copied ? 'copied · share it' : 'press enter to copy'}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -321,7 +341,8 @@ export default function Room({
         </div>
         <div className="flex items-center gap-3">
           <span>
-            <kbd>F</kbd>/<kbd>T</kbd> tab · <kbd>Ctrl</kbd>+<kbd>↵</kbd> send · <kbd>`</kbd> log
+            <kbd>F</kbd>/<kbd>T</kbd> tab · <kbd>Ctrl</kbd>+<kbd>↵</kbd> send · <kbd>C</kbd> copy
+            code · <kbd>`</kbd> log
           </span>
         </div>
       </footer>

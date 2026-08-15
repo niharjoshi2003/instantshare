@@ -298,6 +298,8 @@ module.exports = {
   GRACE_MS,
   QUEUE_MAX_ITEMS,
   QUEUE_MAX_BYTES,
+  ADJECTIVES,
+  NOUNS,
   generateRoomCode,
   createRoom,
   joinRoom,
