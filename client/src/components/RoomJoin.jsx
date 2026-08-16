@@ -16,11 +16,15 @@ import {
 // Long enough to fix a typo before the code submits itself.
 const AUTO_SUBMIT_MS = 450;
 
-const BOOT_LINES = [
+const bootLines = (maxFileBytes) => [
   { t: '00', label: 'init transport · websocket', ok: true },
   { t: '01', label: 'allocate room map · in-memory', ok: true },
   { t: '02', label: 'cors policy · vercel.app', ok: true },
-  { t: '03', label: 'max payload · 50mb', ok: true },
+  {
+    t: '03',
+    label: `max payload · ${Math.round(maxFileBytes / (1024 * 1024))}mb chunked`,
+    ok: true
+  },
   { t: '04', label: 'awaiting handshake', ok: false }
 ];
 
@@ -32,6 +36,7 @@ export default function RoomJoin({
   connected,
   waking,
   codeWords,
+  limits,
   onBack
 }) {
   const [mode, setMode] = useState('choose');
@@ -44,12 +49,16 @@ export default function RoomJoin({
   const adjectives = useMemo(() => codeWords?.adjectives || [], [codeWords]);
   const nouns = useMemo(() => codeWords?.nouns || [], [codeWords]);
   const complete = isCompleteCode(code);
+  const BOOT_LINES = useMemo(
+    () => bootLines(limits?.maxFileBytes ?? 500 * 1024 * 1024),
+    [limits]
+  );
 
   useEffect(() => {
     if (bootIdx >= BOOT_LINES.length) return undefined;
     const t = setTimeout(() => setBootIdx((i) => i + 1), 240);
     return () => clearTimeout(t);
-  }, [bootIdx]);
+  }, [bootIdx, BOOT_LINES.length]);
 
   const openJoin = useCallback(
     (initial = '') => {
@@ -60,15 +69,16 @@ export default function RoomJoin({
     [clearError]
   );
 
-  // Land in the field ready to type — no click required.
-  useEffect(() => {
-    if (mode !== 'join') return;
-    const el = inputRef.current;
+  // Land in the field ready to type — no click required. AnimatePresence holds
+  // the form back until the previous view has finished exiting, so the input
+  // doesn't exist yet when `mode` flips; focus the node as it mounts instead.
+  const focusCode = useCallback((el) => {
+    inputRef.current = el;
     if (!el) return;
-    el.focus();
+    el.focus({ preventScroll: true });
     const end = el.value.length;
     el.setSelectionRange(end, end);
-  }, [mode]);
+  }, []);
 
   // Reformatting rewrites the value, so put the caret back where it belongs.
   useEffect(() => {
@@ -126,10 +136,18 @@ export default function RoomJoin({
           e.preventDefault();
           openJoin();
         }
-      } else if (mode === 'join' && e.key === 'Escape') {
-        setMode('choose');
-        setCode('');
-        clearError?.();
+      } else if (mode === 'join') {
+        if (e.key === 'Escape') {
+          setMode('choose');
+          setCode('');
+          clearError?.();
+          return;
+        }
+        // Focus can drift if the panel is clicked; typing should still land in
+        // the field rather than going nowhere.
+        if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          inputRef.current?.focus({ preventScroll: true });
+        }
       }
     };
     window.addEventListener('keydown', onKey);
@@ -327,7 +345,7 @@ export default function RoomJoin({
                   <span className="text-cyan shrink-0 font-mono">$</span>
                   <span className="text-text-secondary shrink-0 font-mono">join</span>
                   <input
-                    ref={inputRef}
+                    ref={focusCode}
                     type="text"
                     value={code}
                     onChange={handleChange}

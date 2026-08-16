@@ -5,6 +5,7 @@ const { Server } = require('socket.io');
 
 const roomManager = require('./roomManager');
 const transferHandler = require('./transferHandler');
+const limits = require('./constants');
 
 const PORT = process.env.PORT || 3001;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -33,7 +34,8 @@ const io = new Server(server, {
     origin: corsOrigin,
     methods: ['GET', 'POST']
   },
-  maxHttpBufferSize: 50 * 1024 * 1024, // 50MB
+  // Files arrive as small chunks, so no single message needs to be big.
+  maxHttpBufferSize: limits.MAX_HTTP_BUFFER,
   // Defaults (25s/20s) hang up on connections that are merely slow or briefly
   // stalled. The wider timeout rides those out; genuine drops are handled by
   // the peer grace window instead.
@@ -51,12 +53,21 @@ const io = new Server(server, {
 const rooms = new Map();
 
 app.get('/health', (req, res) => {
+  const mem = process.memoryUsage();
   res.json({
     ok: true,
     rooms: rooms.size,
     peers: [...rooms.values()].reduce(
       (n, r) => n + Object.keys(r.peers).length,
       0
+    ),
+    // Relaying big files makes memory the resource worth watching.
+    memory: {
+      rssMb: Math.round(mem.rss / (1024 * 1024)),
+      heapUsedMb: Math.round(mem.heapUsed / (1024 * 1024))
+    },
+    retainedMb: Math.round(
+      [...rooms.values()].reduce((n, r) => n + r.payloadBytes, 0) / (1024 * 1024)
     )
   });
 });
@@ -72,9 +83,18 @@ if (IS_PROD) {
 io.on('connection', (socket) => {
   console.log(`[connect] ${socket.id}${socket.recovered ? ' (recovered)' : ''}`);
 
-  // The client uses these to auto-complete the separators as a code is typed.
+  // The client uses these to auto-complete the separators as a code is typed,
+  // and to enforce the same transfer limits the server does.
   socket.emit('server:hello', {
-    codeWords: { adjectives: roomManager.ADJECTIVES, nouns: roomManager.NOUNS }
+    codeWords: { adjectives: roomManager.ADJECTIVES, nouns: roomManager.NOUNS },
+    limits: {
+      maxFileBytes: limits.MAX_FILE_BYTES,
+      maxTextBytes: limits.MAX_TEXT_BYTES,
+      chunkBytes: limits.CHUNK_BYTES,
+      chunkWindow: limits.CHUNK_WINDOW,
+      warnBytes: limits.WARN_BYTES,
+      retainMaxBytes: limits.RETAIN_MAX_BYTES
+    }
   });
 
   socket.on('room:create', ({ roomCode } = {}) => {
@@ -122,6 +142,22 @@ io.on('connection', (socket) => {
   socket.on('share:request', ({ transferItem } = {}) => {
     if (!transferItem || !transferItem.id) return;
     transferHandler.handleShareRequest(io, socket, rooms, transferItem);
+  });
+
+  socket.on('share:start', (meta, ack) => {
+    transferHandler.handleShareStart(io, socket, rooms, meta, ack);
+  });
+
+  socket.on('share:chunk', (payload, ack) => {
+    transferHandler.handleShareChunk(io, socket, rooms, payload, ack);
+  });
+
+  socket.on('share:end', (payload, ack) => {
+    transferHandler.handleShareEnd(io, socket, rooms, payload, ack);
+  });
+
+  socket.on('share:abort', (payload) => {
+    transferHandler.handleShareAbort(io, socket, rooms, payload);
   });
 
   socket.on('share:fetch', ({ itemId } = {}, ack) => {

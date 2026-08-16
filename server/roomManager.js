@@ -1,17 +1,13 @@
 const crypto = require('crypto');
+const {
+  ROOM_PAYLOAD_BUDGET,
+  INLINE_TEXT_LIMIT,
+  MAX_HISTORY_ITEMS
+} = require('./constants');
 
 // A peer keeps its slot for this long after an unexpected socket drop, so a
 // reconnect (sleep, wifi blip, refresh) can reclaim it instead of ending the room.
 const GRACE_MS = Number(process.env.PEER_GRACE_MS) || 60 * 1000;
-
-// Base64 payloads are held in room memory so a rejoining peer can re-download.
-// Base64 inflates bytes by ~33%, so this budget is what actually protects a
-// small instance from OOM. Oldest payloads are dropped first; metadata stays.
-const ROOM_PAYLOAD_BUDGET =
-  Number(process.env.ROOM_PAYLOAD_BUDGET) || 100 * 1024 * 1024;
-
-// Text small enough to ship inline with history; anything bigger is fetched on demand.
-const INLINE_TEXT_LIMIT = 64 * 1024;
 
 // Caps on what a peer can accumulate while the other side is away.
 const QUEUE_MAX_ITEMS = 5;
@@ -42,6 +38,7 @@ function createRoom(rooms, roomCode) {
     roomCode: code,
     peers: {}, // keyed by label ('A' | 'B') — socket ids change across reconnects
     history: [],
+    transfers: new Map(), // in-flight chunked uploads, keyed by transfer id
     payloadBytes: 0,
     createdAt: Date.now()
   };
@@ -49,13 +46,23 @@ function createRoom(rooms, roomCode) {
   return room;
 }
 
+/** Bytes this item costs the room budget: inline text, or retained file chunks. */
 function payloadSize(item) {
-  return typeof item.payload === 'string' ? item.payload.length : 0;
+  if (typeof item.payload === 'string') return item.payload.length;
+  if (Array.isArray(item.chunks)) {
+    return item.chunks.reduce((n, c) => n + (c ? c.length : 0), 0);
+  }
+  return 0;
+}
+
+function hasRetainedPayload(item) {
+  if (item.payload != null) return true;
+  return Array.isArray(item.chunks) && item.chunks.length > 0;
 }
 
 /** History as sent to clients: heavy payloads are stripped and fetched on demand. */
 function publicItem(item) {
-  const { payload, ...rest } = item;
+  const { payload, chunks, ...rest } = item;
   const inlineText =
     item.type === 'text' &&
     typeof payload === 'string' &&
@@ -63,7 +70,7 @@ function publicItem(item) {
   return {
     ...rest,
     payload: inlineText ? payload : null,
-    hasPayload: payload != null
+    hasPayload: hasRetainedPayload(item)
   };
 }
 
@@ -98,6 +105,14 @@ function findHistoryItem(room, itemId) {
   return room.history.find((i) => i.id === itemId) || null;
 }
 
+/** Drop an item's retained bytes, keeping its metadata in history. */
+function releasePayload(room, item) {
+  const size = payloadSize(item);
+  if (size > 0) room.payloadBytes = Math.max(0, room.payloadBytes - size);
+  item.payload = null;
+  item.chunks = null;
+}
+
 /**
  * Record a new payload against the room budget, evicting the oldest payloads
  * until we are back under it. Evicted items keep their metadata.
@@ -108,15 +123,49 @@ function trackPayload(io, room, item) {
 
   for (const old of room.history) {
     if (room.payloadBytes <= ROOM_PAYLOAD_BUDGET) break;
-    if (old.id === item.id || old.payload == null) continue;
-    room.payloadBytes -= payloadSize(old);
-    old.payload = null;
+    if (old.id === item.id || !hasRetainedPayload(old)) continue;
+    releasePayload(room, old);
     old.payloadExpired = true;
     expired.push(old.id);
   }
 
   if (expired.length > 0) {
     io.to(room.roomCode).emit('share:expired', { ids: expired });
+  }
+}
+
+/** Append to history, trimming the oldest entries so the log can't grow forever. */
+function addHistoryItem(room, item) {
+  room.history.push(item);
+  while (room.history.length > MAX_HISTORY_ITEMS) {
+    const dropped = room.history.shift();
+    releasePayload(room, dropped);
+  }
+  return item;
+}
+
+/**
+ * Kill in-flight uploads that can no longer complete. A transfer whose sender
+ * vanished is dead either way; one whose receiver vanished can survive only if
+ * we're retaining it anyway, in which case it gets queued for their return.
+ */
+function failTransfers(io, room, label, { permanent = false } = {}) {
+  const ids = [];
+
+  for (const [id, transfer] of room.transfers) {
+    const isSender = transfer.senderLabel === label;
+    const isReceiver = transfer.receiverLabel === label;
+    if (!isSender && !isReceiver) continue;
+    if (!permanent && isReceiver && !isSender && transfer.retain) continue;
+
+    room.transfers.delete(id);
+    transfer.item.status = 'failed';
+    releasePayload(room, transfer.item);
+    ids.push(id);
+  }
+
+  if (ids.length > 0) {
+    io.to(room.roomCode).emit('share:status', { ids, status: 'failed' });
   }
 }
 
@@ -139,6 +188,7 @@ function detachSlot(io, room, slot, rooms, reason) {
     slot.graceTimer = null;
   }
   delete room.peers[slot.label];
+  failTransfers(io, room, slot.label, { permanent: true });
   failQueue(io, room, slot);
 
   io.to(room.roomCode).emit('room:peer_left', { label: slot.label, reason });
@@ -269,6 +319,8 @@ function handleDisconnect(io, socket, rooms) {
   slot.socketId = null;
   slot.disconnectedAt = Date.now();
 
+  failTransfers(io, room, slot.label);
+
   io.to(room.roomCode).emit('room:peer_disconnected', {
     label: slot.label,
     graceMs: GRACE_MS
@@ -300,6 +352,9 @@ module.exports = {
   QUEUE_MAX_BYTES,
   ADJECTIVES,
   NOUNS,
+  addHistoryItem,
+  releasePayload,
+  hasRetainedPayload,
   generateRoomCode,
   createRoom,
   joinRoom,

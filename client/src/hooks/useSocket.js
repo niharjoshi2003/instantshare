@@ -13,6 +13,20 @@ const SERVER_URL =
 
 const MAX_LOG = 200;
 const SESSION_KEY = 'instantshare:session';
+const MB = 1024 * 1024;
+
+// Superseded by whatever the server reports on connect.
+const DEFAULT_LIMITS = {
+  maxFileBytes: 500 * MB,
+  maxTextBytes: 256 * 1024,
+  chunkBytes: 256 * 1024,
+  chunkWindow: 4,
+  warnBytes: 250 * MB,
+  retainMaxBytes: 25 * MB
+};
+
+// Progress fires per chunk; repainting that often would swamp React.
+const PROGRESS_THROTTLE_MS = 120;
 
 // Free hosts cold-start; surface that instead of looking broken.
 const WAKING_AFTER_MS = 3000;
@@ -63,6 +77,12 @@ export default function useSocket() {
   const [sessionStart, setSessionStart] = useState(null);
   const [logs, setLogs] = useState([]);
   const [codeWords, setCodeWords] = useState({ adjectives: [], nouns: [] });
+  const [limits, setLimits] = useState(DEFAULT_LIMITS);
+
+  const incomingRef = useRef(new Map()); // transfer id -> chunk buffers being assembled
+  const pendingFetchRef = useRef(new Map());
+  const cancelledRef = useRef(new Set());
+  const progressAtRef = useRef(new Map());
 
   const log = useCallback((level, message) => {
     setLogs((l) => {
@@ -142,8 +162,9 @@ export default function useSocket() {
       log('warn', `server: ${message || 'restarting'}`);
     });
 
-    socket.on('server:hello', ({ codeWords }) => {
+    socket.on('server:hello', ({ codeWords, limits: serverLimits }) => {
       if (codeWords?.adjectives?.length) setCodeWords(codeWords);
+      if (serverLimits) setLimits((prev) => ({ ...prev, ...serverLimits }));
     });
 
     socket.on('room:joined', ({ roomCode, label, token, peers, resumed }) => {
@@ -253,8 +274,79 @@ export default function useSocket() {
       log('ok', `delivered · ${tag}`);
     });
 
+    socket.on('share:incoming', ({ transferItem }) => {
+      if (!transferItem?.id) return;
+      incomingRef.current.set(transferItem.id, {
+        chunks: [],
+        received: 0,
+        bytes: 0,
+        total: transferItem.totalChunks || 0,
+        mimeType: transferItem.mimeType
+      });
+      setHistory((h) => {
+        const next = { ...transferItem, status: 'receiving', progress: 0 };
+        return h.some((it) => it.id === transferItem.id)
+          ? h.map((it) => (it.id === transferItem.id ? { ...it, ...next } : it))
+          : [...h, next];
+      });
+      log('info', `receiving · ${transferItem.filename || transferItem.id}`);
+    });
+
+    // Acking tells the server we've absorbed this chunk, which is what stops a
+    // fast sender from backing up in the relay's memory.
+    socket.on('share:chunk', ({ id, index, data }, ack) => {
+      // Live relay passes an ack callback; replays from server memory don't, so
+      // this has to be a type check rather than an optional call.
+      if (typeof ack === 'function') ack();
+      const entry = incomingRef.current.get(id);
+      if (!entry) return;
+      entry.chunks[index] = data;
+      entry.received++;
+      entry.bytes += data?.byteLength || 0;
+
+      const now = Date.now();
+      const last = progressAtRef.current.get(id) || 0;
+      if (now - last < PROGRESS_THROTTLE_MS) return;
+      progressAtRef.current.set(id, now);
+      const progress = entry.total ? entry.received / entry.total : 0;
+      setHistory((h) => h.map((it) => (it.id === id ? { ...it, progress } : it)));
+    });
+
+    socket.on('share:complete', ({ id }) => {
+      const entry = incomingRef.current.get(id);
+      if (!entry) return;
+      incomingRef.current.delete(id);
+      progressAtRef.current.delete(id);
+
+      const parts = entry.chunks.filter(Boolean);
+      const blob = new Blob(parts, { type: entry.mimeType || 'application/octet-stream' });
+
+      setHistory((h) =>
+        h.map((it) =>
+          it.id === id ? { ...it, blob, status: 'delivered', progress: 1 } : it
+        )
+      );
+
+      const pending = pendingFetchRef.current.get(id);
+      if (pending) {
+        pendingFetchRef.current.delete(id);
+        pending.resolve(blob);
+      }
+      log('ok', `received · ${(blob.size / 1024 / 1024).toFixed(1)}MB`);
+    });
+
     socket.on('share:status', ({ ids, status }) => {
       if (!Array.isArray(ids) || !status) return;
+      if (status === 'failed') {
+        ids.forEach((id) => {
+          incomingRef.current.delete(id);
+          const pending = pendingFetchRef.current.get(id);
+          if (pending) {
+            pendingFetchRef.current.delete(id);
+            pending.reject(new Error('Transfer failed'));
+          }
+        });
+      }
       setHistory((h) =>
         h.map((it) => (ids.includes(it.id) ? { ...it, status } : it))
       );
@@ -370,7 +462,115 @@ export default function useSocket() {
     [label, log]
   );
 
-  // History travels without payloads; pull the bytes only when asked for.
+  /**
+   * Stream a file as fixed-size chunks. Each chunk waits for the server's ack,
+   * with a few in flight at once: that bounds how much sits in the socket's send
+   * buffer, so heartbeats keep flowing and the connection survives long uploads.
+   */
+  const sendFile = useCallback(
+    async (file, { onProgress, onStart } = {}) => {
+      const s = socketRef.current;
+      if (!s || !s.connected) throw new Error('Not connected');
+      if (file.size > limits.maxFileBytes) {
+        throw new Error(
+          `File is too large (limit ${Math.round(limits.maxFileBytes / MB)} MB).`
+        );
+      }
+
+      const id = crypto.randomUUID();
+      const chunkBytes = limits.chunkBytes;
+      const totalChunks = Math.max(1, Math.ceil(file.size / chunkBytes));
+      onStart?.(id);
+
+      setHistory((h) => [
+        ...h,
+        {
+          id,
+          type: 'file',
+          filename: file.name,
+          filesize: file.size,
+          mimeType: file.type || 'application/octet-stream',
+          senderLabel: label,
+          timestamp: Date.now(),
+          status: 'sending',
+          progress: 0,
+          localFile: file,
+          totalChunks
+        }
+      ]);
+      log('tx', `share:start · ${file.name} (${totalChunks} chunks)`);
+
+      const fail = (message) => {
+        setHistory((h) => h.map((it) => (it.id === id ? { ...it, status: 'failed' } : it)));
+        return new Error(message);
+      };
+
+      const start = await s.timeout(30000).emitWithAck('share:start', {
+        id,
+        filename: file.name,
+        filesize: file.size,
+        mimeType: file.type || 'application/octet-stream',
+        totalChunks
+      });
+      if (start?.error) throw fail(start.error);
+
+      let nextIndex = 0;
+      let sent = 0;
+      let lastPaint = 0;
+
+      const worker = async () => {
+        for (;;) {
+          const index = nextIndex++;
+          if (index >= totalChunks) return;
+          if (cancelledRef.current.has(id)) throw new Error('cancelled');
+
+          const slice = file.slice(index * chunkBytes, (index + 1) * chunkBytes);
+          const buffer = await slice.arrayBuffer();
+          const res = await s
+            .timeout(120000)
+            .emitWithAck('share:chunk', { id, index, data: buffer });
+          if (res?.error) throw new Error(res.error);
+
+          sent++;
+          const now = Date.now();
+          if (now - lastPaint >= PROGRESS_THROTTLE_MS || sent === totalChunks) {
+            lastPaint = now;
+            const progress = sent / totalChunks;
+            onProgress?.(progress);
+            setHistory((h) => h.map((it) => (it.id === id ? { ...it, progress } : it)));
+          }
+        }
+      };
+
+      try {
+        await Promise.all(
+          Array.from({ length: Math.min(limits.chunkWindow, totalChunks) }, worker)
+        );
+      } catch (err) {
+        cancelledRef.current.delete(id);
+        s.emit('share:abort', { id, reason: err.message });
+        throw fail(err.message === 'cancelled' ? 'Cancelled' : err.message);
+      }
+
+      const end = await s.timeout(30000).emitWithAck('share:end', { id });
+      if (end?.error) throw fail(end.error);
+
+      setHistory((h) =>
+        h.map((it) => (it.id === id ? { ...it, progress: 1, status: 'delivered' } : it))
+      );
+      log('ok', `sent · ${file.name}`);
+      return id;
+    },
+    [label, limits, log]
+  );
+
+  const cancelTransfer = useCallback((id) => {
+    cancelledRef.current.add(id);
+    log('warn', `cancelling ${id}`);
+  }, [log]);
+
+  // History travels without payloads; pull the bytes only when asked for. Text
+  // comes back in the ack, files stream over the same chunk path as a live send.
   const fetchPayload = useCallback((itemId) => {
     return new Promise((resolve, reject) => {
       const s = socketRef.current;
@@ -378,13 +578,18 @@ export default function useSocket() {
         reject(new Error('Not connected'));
         return;
       }
+      pendingFetchRef.current.set(itemId, { resolve, reject });
+
       s.timeout(60000).emit('share:fetch', { itemId }, (err, res) => {
-        if (err) {
-          reject(new Error('Timed out'));
+        if (err || !res || res.error) {
+          pendingFetchRef.current.delete(itemId);
+          reject(new Error(res?.error || 'Timed out'));
           return;
         }
-        if (!res || res.error || res.payload == null) {
-          reject(new Error(res?.error || 'Payload unavailable'));
+        if (res.streaming) return; // resolved once share:complete lands
+        pendingFetchRef.current.delete(itemId);
+        if (res.payload == null) {
+          reject(new Error('Payload unavailable'));
           return;
         }
         setHistory((h) =>
@@ -424,9 +629,12 @@ export default function useSocket() {
     sessionStart,
     logs,
     codeWords,
+    limits,
     createRoom,
     joinRoom,
     sendShareRequest,
+    sendFile,
+    cancelTransfer,
     fetchPayload,
     leaveRoom,
     clearError

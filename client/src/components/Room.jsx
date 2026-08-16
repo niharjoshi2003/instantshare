@@ -34,6 +34,9 @@ export default function Room({
   peerStatus,
   history,
   sendShareRequest,
+  sendFile,
+  cancelTransfer,
+  limits,
   fetchPayload,
   leaveRoom,
   latency,
@@ -308,7 +311,10 @@ export default function Room({
       <main className="relative z-10 flex-1 flex flex-col lg:flex-row gap-3 p-3 lg:p-4 min-h-0">
         <section className="flex-[3] min-h-[420px] lg:min-h-0 lg:basis-3/5 flex flex-col">
           <DropZone
-            onSend={sendShareRequest}
+            onSendText={sendShareRequest}
+            onSendFile={sendFile}
+            onCancel={cancelTransfer}
+            limits={limits}
             peerConnected={peerConnected}
             disabled={!connected || sessionEnded || peerStatus === 'none'}
           />

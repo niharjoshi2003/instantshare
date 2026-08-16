@@ -10,46 +10,52 @@ import {
 } from 'lucide-react';
 import clsx from 'clsx';
 
-const MAX_BYTES = 50 * 1024 * 1024;
+const MB = 1024 * 1024;
 
 function formatSize(bytes) {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < MB) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * MB) return `${(bytes / MB).toFixed(2)} MB`;
+  return `${(bytes / (1024 * MB)).toFixed(2)} GB`;
 }
 
-function fileToBase64(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = reader.result;
-      const idx = String(result).indexOf(',');
-      resolve(idx >= 0 ? String(result).slice(idx + 1) : String(result));
-    };
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
-}
-
-export default function DropZone({ onSend, peerConnected, disabled }) {
+export default function DropZone({
+  onSendText,
+  onSendFile,
+  onCancel,
+  limits,
+  peerConnected,
+  disabled
+}) {
   const [dragOver, setDragOver] = useState(false);
   const [file, setFile] = useState(null);
   const [text, setText] = useState('');
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState(0);
   const [tab, setTab] = useState('file');
   const inputRef = useRef(null);
   const textRef = useRef(null);
+  const activeIdRef = useRef(null);
 
-  const acceptFile = useCallback((f) => {
-    setError(null);
-    if (!f) return;
-    if (f.size > MAX_BYTES) {
-      setError(`E_TOO_LARGE: ${formatSize(f.size)} exceeds 50MB limit`);
-      return;
-    }
-    setFile(f);
-  }, []);
+  const maxBytes = limits?.maxFileBytes ?? 500 * MB;
+  const warnBytes = limits?.warnBytes ?? 250 * MB;
+  const maxTextBytes = limits?.maxTextBytes ?? 256 * 1024;
+
+  const acceptFile = useCallback(
+    (f) => {
+      setError(null);
+      if (!f) return;
+      if (f.size > maxBytes) {
+        setError(
+          `E_TOO_LARGE: ${formatSize(f.size)} exceeds ${formatSize(maxBytes)} limit`
+        );
+        return;
+      }
+      setFile(f);
+    },
+    [maxBytes]
+  );
 
   const handleDrop = (e) => {
     e.preventDefault();
@@ -111,28 +117,30 @@ export default function DropZone({ onSend, peerConnected, disabled }) {
   }, [disabled, tab, text, file]);
 
   const sendFile = async () => {
-    if (!file || disabled) return;
+    if (!file || disabled || busy) return;
     try {
       setBusy(true);
+      setProgress(0);
       setError(null);
-      const base64 = await fileToBase64(file);
-      const item = {
-        id: uuidv4(),
-        type: 'file',
-        payload: base64,
-        filename: file.name,
-        filesize: file.size,
-        mimeType: file.type || 'application/octet-stream',
-        timestamp: Date.now()
-      };
-      onSend(item);
+      await onSendFile(file, {
+        onProgress: setProgress,
+        onStart: (id) => {
+          activeIdRef.current = id;
+        }
+      });
       setFile(null);
       if (inputRef.current) inputRef.current.value = '';
     } catch (err) {
-      setError('E_READ: ' + err.message);
+      setError('E_SEND: ' + err.message);
     } finally {
+      activeIdRef.current = null;
       setBusy(false);
+      setProgress(0);
     }
+  };
+
+  const cancelSend = () => {
+    if (activeIdRef.current) onCancel?.(activeIdRef.current);
   };
 
   const sendText = () => {
@@ -142,8 +150,12 @@ export default function DropZone({ onSend, peerConnected, disabled }) {
       setError('E_EMPTY: text payload is empty');
       return;
     }
+    if (text.length > maxTextBytes) {
+      setError(`E_TOO_LARGE: text exceeds ${formatSize(maxTextBytes)} limit`);
+      return;
+    }
     setError(null);
-    const item = {
+    onSendText({
       id: uuidv4(),
       type: 'text',
       payload: text,
@@ -151,8 +163,7 @@ export default function DropZone({ onSend, peerConnected, disabled }) {
       filesize: text.length,
       mimeType: 'text/plain',
       timestamp: Date.now()
-    };
-    onSend(item);
+    });
     setText('');
   };
 
@@ -229,7 +240,7 @@ export default function DropZone({ onSend, peerConnected, disabled }) {
                     </button>
                   </p>
                   <p className="text-text-dim text-xs mt-2">
-                    max 50MB · single file · base64 over ws
+                    max {formatSize(maxBytes)} · single file · chunked binary over ws
                   </p>
                   <p className="text-text-dim text-[10px] mt-4">
                     paste text anywhere with <kbd>Ctrl</kbd>+<kbd>V</kbd>
@@ -248,8 +259,8 @@ export default function DropZone({ onSend, peerConnected, disabled }) {
                   <div className="bg-ink/70 border border-cyan/30 rounded-card p-3 shadow-glow-cyan-soft">
                     <div className="flex items-center gap-2 text-[11px] text-text-dim mb-3 uppercase tracking-[0.25em]">
                       <span className="h-1.5 w-1.5 rounded-full bg-cyan animate-pulseDot shadow-glow-cyan-soft" />
-                      <span className="text-cyan">staged</span>
-                      <span>· ready to transmit</span>
+                      <span className="text-cyan">{busy ? 'transmitting' : 'staged'}</span>
+                      <span>· {busy ? `${Math.round(progress * 100)}%` : 'ready to transmit'}</span>
                     </div>
                     <div className="flex items-center gap-3">
                       <div className="inline-flex h-10 w-10 items-center justify-center rounded-btn border border-border bg-card/60 text-cyan shrink-0">
@@ -272,14 +283,37 @@ export default function DropZone({ onSend, peerConnected, disabled }) {
                         </div>
                       </div>
                     </div>
+
+                    {busy && (
+                      <div className="mt-3">
+                        <div className="h-1 w-full bg-ink rounded-full overflow-hidden">
+                          <motion.div
+                            className="h-full bg-cyan shadow-glow-cyan-soft"
+                            animate={{ width: `${Math.round(progress * 100)}%` }}
+                            transition={{ ease: 'linear', duration: 0.15 }}
+                          />
+                        </div>
+                        <p className="mt-1.5 text-[10px] font-mono text-text-dim">
+                          {formatSize(file.size * progress)} / {formatSize(file.size)}
+                        </p>
+                      </div>
+                    )}
                   </div>
+
+                  {!busy && file.size > warnBytes && (
+                    <p className="mt-3 text-amber text-[11px] font-mono leading-relaxed">
+                      // large file · relayed through the server, so it counts twice
+                      against hosting bandwidth and may take several minutes
+                    </p>
+                  )}
+
                   <div className="flex gap-2 mt-3">
                     <button
-                      onClick={() => setFile(null)}
+                      onClick={busy ? cancelSend : () => setFile(null)}
                       className="flex-1 px-4 py-2 bg-ink/60 border border-border text-text-dim rounded-btn hover:text-magenta hover:border-magenta/50 text-sm font-mono uppercase tracking-[0.18em] flex items-center justify-center gap-2 transition-all"
                     >
                       <X className="h-3.5 w-3.5" />
-                      abort
+                      {busy ? 'cancel' : 'abort'}
                     </button>
                     <button
                       onClick={sendFile}
@@ -287,7 +321,7 @@ export default function DropZone({ onSend, peerConnected, disabled }) {
                       className="flex-1 px-4 py-2 bg-cyan text-ink font-semibold rounded-btn hover:shadow-glow-cyan-strong disabled:opacity-40 disabled:cursor-not-allowed text-sm font-mono uppercase tracking-[0.18em] flex items-center justify-center gap-2 transition-all"
                     >
                       <Send className="h-3.5 w-3.5" />
-                      {busy ? 'encoding…' : 'transmit'}
+                      {busy ? `${Math.round(progress * 100)}%` : 'transmit'}
                     </button>
                   </div>
                 </motion.div>

@@ -2,11 +2,14 @@ import React, { useState } from 'react';
 import { Download, Copy as CopyIcon, CheckCheck, FileType2, FileText } from 'lucide-react';
 import clsx from 'clsx';
 
+const MB = 1024 * 1024;
+
 function formatSize(bytes) {
   if (bytes == null) return '';
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes < MB) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * MB) return `${(bytes / MB).toFixed(2)} MB`;
+  return `${(bytes / (1024 * MB)).toFixed(2)} GB`;
 }
 
 function formatTime(ts) {
@@ -25,6 +28,20 @@ const STATUS_META = {
     bg: 'bg-cyan/10',
     border: 'border-cyan/30',
     glyph: '◐',
+    glow: 'shadow-glow-cyan-soft'
+  },
+  sending: {
+    color: 'text-cyan',
+    bg: 'bg-cyan/10',
+    border: 'border-cyan/30',
+    glyph: '↑',
+    glow: 'shadow-glow-cyan-soft'
+  },
+  receiving: {
+    color: 'text-cyan',
+    bg: 'bg-cyan/10',
+    border: 'border-cyan/30',
+    glyph: '↓',
     glow: 'shadow-glow-cyan-soft'
   },
   queued: {
@@ -72,12 +89,15 @@ const STATUS_META = {
   }
 };
 
-function base64ToBlob(base64, mimeType) {
-  const binary = atob(base64);
-  const len = binary.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) bytes[i] = binary.charCodeAt(i);
-  return new Blob([bytes], { type: mimeType || 'application/octet-stream' });
+function saveBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename || 'download';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function HistoryItem({ item, isMine, isLast, fetchPayload }) {
@@ -102,19 +122,16 @@ function HistoryItem({ item, isMine, isLast, fetchPayload }) {
 
   const handleDownload = async () => {
     try {
-      const payload = await resolvePayload();
-      const blob = base64ToBlob(payload, item.mimeType);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = item.filename || 'download';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      // Received files are already assembled locally; the sender still has the
+      // original on disk. Only fall back to the server when neither is around.
+      if (item.blob) return saveBlob(item.blob, item.filename);
+      if (item.localFile) return saveBlob(item.localFile, item.filename);
+      const blob = await resolvePayload();
+      saveBlob(blob, item.filename);
     } catch (err) {
       setFetchError(err.message);
     }
+    return undefined;
   };
 
   const handleCopy = async () => {
@@ -128,7 +145,9 @@ function HistoryItem({ item, isMine, isLast, fetchPayload }) {
     }
   };
 
-  const available = item.payload != null || item.hasPayload;
+  const inFlight = item.status === 'sending' || item.status === 'receiving';
+  const localCopy = item.blob || item.localFile;
+  const available = item.payload != null || item.hasPayload || Boolean(localCopy);
   const settled = item.status === 'delivered';
   const canDownload = item.type === 'file' && settled && available;
   const canCopy = item.type === 'text' && settled && available;
@@ -259,6 +278,22 @@ function HistoryItem({ item, isMine, isLast, fetchPayload }) {
           </div>
         </div>
 
+        {inFlight && (
+          <div className="mt-2">
+            <div className="h-0.5 w-full bg-ink rounded-full overflow-hidden">
+              <div
+                className="h-full bg-cyan transition-[width] duration-150 ease-linear"
+                style={{ width: `${Math.round((item.progress || 0) * 100)}%` }}
+              />
+            </div>
+            <p className="mt-1 text-[10px] font-mono text-text-dim">
+              {Math.round((item.progress || 0) * 100)}% ·{' '}
+              {formatSize((item.filesize || 0) * (item.progress || 0))} of{' '}
+              {formatSize(item.filesize)}
+            </p>
+          </div>
+        )}
+
         {fetchError && (
           <p className="mt-2 text-magenta text-[11px] font-mono">✗ {fetchError}</p>
         )}
@@ -272,7 +307,14 @@ export default function SessionHistory({ history, mySocketId, myLabel, fetchPayl
     (acc, it) => {
       acc.total++;
       if (it.status === 'delivered') acc.delivered++;
-      if (it.status === 'pending' || it.status === 'queued') acc.pending++;
+      if (
+        it.status === 'pending' ||
+        it.status === 'queued' ||
+        it.status === 'sending' ||
+        it.status === 'receiving'
+      ) {
+        acc.pending++;
+      }
       if (it.status === 'declined' || it.status === 'cancelled' || it.status === 'failed') {
         acc.failed++;
       }

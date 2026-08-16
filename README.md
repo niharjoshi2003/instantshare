@@ -2,13 +2,13 @@
 
 > Real-time file and text sharing between two devices — no login, no database, no install.
 
-InstantShare pairs two browsers in a room and relays files (up to 50 MB) and text between them in real time over Socket.IO. Rooms live only in server memory and disappear when peers leave, so nothing is ever persisted to disk or a database.
+InstantShare pairs two browsers in a room and relays files (up to 500 MB) and text between them in real time over Socket.IO. Rooms live only in server memory and disappear when peers leave, so nothing is ever persisted to disk or a database.
 
 ## What it does
 
 1. Open the app and create a room — you get a shareable code like `wolf-river-42`.
 2. A second device joins with that code (a room holds a maximum of two peers, labelled `A` and `B`).
-3. Drag-and-drop a file or type text; it is relayed straight to the other peer.
+3. Drag-and-drop a file or type text; it is relayed straight to the other peer, with a live progress bar and a cancel button for large files.
 4. The receiver gets a **Download** (file) or **Copy** (text) action in the session history.
 5. If a device drops (sleep, flaky wifi, page refresh), it has **60 seconds** to reconnect and resume the same slot, with the session history intact.
 6. Press **Leave** — or let the grace window expire — and the room is cleaned up automatically.
@@ -29,9 +29,28 @@ React client (Vite, 5173)  <── Socket.IO ──>  Express + Socket.IO server
 Slot = { label, token, socketId, status, queue[], graceTimer }
 ```
 
-- Files are read client-side with `FileReader.readAsDataURL` (base64) and sent as a single payload.
-- The server sets `maxHttpBufferSize` to 50 MB to match the client-side size cap.
+- Files are streamed as **256 KB binary chunks**, never as one large message (see below).
+- Text still travels as a single `share:request`, capped at 256 KB.
 - There is **no accept/decline step** — transfers are delivered immediately and appended to per-room history.
+
+### Why files are chunked
+
+Sending a file as one big message looks simpler but breaks in three ways, all measured:
+
+- **It stalls the connection.** Engine.IO's heartbeat is an ordinary application message, so it queues *behind* whatever is being sent. A transfer lasting longer than `pingTimeout` (60 s) gets hung up on mid-flight. On a 10 Mbps uplink that puts the practical ceiling near 45 MB no matter how `maxHttpBufferSize` is set.
+- **Base64 wastes a third of the wire.** `readAsDataURL` inflates bytes by 4/3. A 30 MB file measured at 40 MB and 737 ms as base64 versus 30 MB and 429 ms as binary.
+- **The caps disagreed.** A 50 MB client cap plus base64 produced a ~67 MB message against a 50 MB `maxHttpBufferSize`, so anything over ~37.5 MB silently killed the socket.
+
+Chunking fixes all three at once and costs nothing: 45 MB as one message measured a 141 ms latency spike, the same 45 MB as 180 chunks measured 47 ms in the same total time.
+
+Both directions apply **backpressure**, which is what actually bounds server memory:
+
+- The sender keeps at most 4 chunks in flight, each waiting for an ack.
+- The server holds the sender's ack until the *receiver* has acked that chunk. Without this the relay absorbs the speed difference between peers, so a fast sender with a slow receiver piles the whole file into the server's write buffer.
+
+Measured on a 300 MB relay: peak server RSS fell from 384 MB to 94 MB and worst-case latency from 336 ms to 28 ms once the receiver ack was added — while throughput *rose* from 28 to 38 MB/s.
+
+> `connectionStateRecovery` appends a packet-offset **string** as a trailing argument to every emit. Handlers that take a second parameter must type-check it rather than assume it is an ack callback.
 
 ### Surviving disconnects
 
@@ -45,10 +64,15 @@ Peers are **sessions, not sockets**. Slots are keyed by label (`A`/`B`) because 
 
 ### Memory
 
-Base64 inflates payloads by ~33 %, so a 50 MB file costs ~67 MB of server RAM. To keep history available without exhausting a small instance:
+A relay that can move 500 MB must not try to *hold* 500 MB. Retention is therefore selective:
 
-- `session:history` ships **metadata only**; file payloads (and text over 64 KB) are pulled on demand via `share:fetch`.
+- Files **≤ 25 MB** are kept in room memory as their chunk list, so a peer who reconnects can still download them. Larger files are relayed live and then forgotten — `share:fetch` reports them as unavailable.
+- `session:history` ships **metadata only**; file payloads (and text over 8 KB) are pulled on demand via `share:fetch`, which replays them over the same chunk stream.
 - Each room has a **100 MB payload budget**. Over it, the oldest payloads are evicted (metadata is kept and the UI shows `expired`).
+- History is capped at **100 items** so the join-time replay stays small.
+- `maxHttpBufferSize` is **4 MB**, not 50 MB: no single message needs to be large any more, which also removes a cheap way to make the server allocate.
+
+`GET /health` reports `memory.rssMb`, `memory.heapUsedMb` and `retainedMb` for exactly this reason.
 
 ## Tech stack
 
@@ -66,8 +90,12 @@ Base64 inflates payloads by ~33 %, so a 50 MB file costs ~67 MB of server RAM. T
 | `room:create` | `{ roomCode? }` |
 | `room:join` | `{ roomCode }` |
 | `room:rejoin` | `{ roomCode, token }` |
-| `share:request` | `{ transferItem }` |
-| `share:fetch` | `{ itemId }` → ack `{ payload }` or `{ error }` |
+| `share:request` | `{ transferItem }` — text only |
+| `share:start` | `{ id, filename, filesize, mimeType, totalChunks }` → ack `{ ok, retain }` or `{ error }` |
+| `share:chunk` | `{ id, index, data }` → ack `{ ok }`; the ack is the backpressure signal |
+| `share:end` | `{ id }` → ack `{ ok, queued? }` |
+| `share:abort` | `{ id, reason }` |
+| `share:fetch` | `{ itemId }` → ack `{ payload }` (text), `{ streaming: true }` (file), or `{ error }` |
 | `ping:rtt` | ack-only, used for the latency readout |
 | `room:leave` | — |
 
@@ -81,16 +109,19 @@ Base64 inflates payloads by ~33 %, so a 50 MB file costs ~67 MB of server RAM. T
 | `room:peer_disconnected` | `{ label, graceMs }` |
 | `room:peer_reconnected` | `{ label }` |
 | `room:peer_left` | `{ label, reason }` — `left` or `timeout` |
-| `share:delivered` | `{ transferItem }` |
+| `share:delivered` | `{ transferItem }` — text |
+| `share:incoming` | `{ transferItem }` — a chunked file is starting |
+| `share:chunk` | `{ id, index, data }` — ack it to keep the relay flowing |
+| `share:complete` | `{ id }` — all chunks sent; assemble the Blob |
 | `share:status` | `{ ids, status }` — `queued` / `delivered` / `failed` |
 | `share:expired` | `{ ids }` — payloads evicted from server memory |
 | `room:error` | `{ message, code }` |
-| `server:hello` | `{ codeWords }` — word lists the join screen uses to auto-insert code separators |
+| `server:hello` | `{ codeWords, limits }` — word lists for code separators, plus the transfer limits the client must mirror |
 | `server:shutdown` | `{ message }` — sent on SIGTERM so clients reconnect promptly |
 
-A `transferItem` carries `id`, `type` (`file`/`text`), `payload` (base64 or text), `filename`, `filesize`, `mimeType`, `timestamp`, `senderLabel`, and a server-assigned `status` (`pending` → `queued` → `delivered` / `failed`). In history, `payload` is `null` and `hasPayload` indicates whether it can still be fetched.
+A `transferItem` carries `id`, `type` (`file`/`text`), `payload` (text only), `filename`, `filesize`, `mimeType`, `timestamp`, `senderLabel`, and a server-assigned `status` (`sending` / `receiving` → `queued` → `delivered` / `failed`). In history, `payload` is `null` and `hasPayload` indicates whether it can still be fetched. File bytes never ride on a `transferItem`; they travel as chunks.
 
-Error `code`s worth handling: `ROOM_NOT_FOUND`, `ROOM_FULL`, `SESSION_EXPIRED`, `SESSION_TAKEN_OVER`, `QUEUE_FULL`, `NO_PEER`.
+Error `code`s worth handling: `ROOM_NOT_FOUND`, `ROOM_FULL`, `SESSION_EXPIRED`, `SESSION_TAKEN_OVER`, `QUEUE_FULL`, `NO_PEER`, `TEXT_TOO_LARGE`.
 
 ## Run locally
 
@@ -104,7 +135,7 @@ npm run dev
 
 - Client: `http://localhost:5173`
 - Server: `http://localhost:3001`
-- Health check: `GET /health` → `{ ok: true, rooms }`
+- Health check: `GET /health` → `{ ok, rooms, peers, memory, retainedMb }`
 
 Open two tabs (or two devices on the same network): create a room in one, join with the code in the other.
 
@@ -135,6 +166,8 @@ Vercel cannot host a long-lived WebSocket server, so deploy the pieces separatel
 | `CLIENT_ORIGIN` | server | `*` in prod | Comma-separated allowed CORS origins |
 | `PEER_GRACE_MS` | server | `60000` | How long a dropped peer keeps its slot |
 | `ROOM_PAYLOAD_BUDGET` | server | `104857600` | Per-room payload memory cap in bytes |
+| `MAX_FILE_BYTES` | server | `524288000` | Largest single file (500 MB); published to clients via `server:hello` |
+| `RETAIN_MAX_BYTES` | server | `26214400` | Files at or under this stay in memory for re-download (25 MB) |
 | `VITE_SERVER_URL` | client (build-time) | `http://localhost:3001` on localhost | Public URL of the Socket.IO server (required for production builds) |
 
 ## Project structure
@@ -148,8 +181,9 @@ instantshare/
 │       └── App.jsx              # marketing <-> app routing
 ├── server/            # Express + Socket.IO
 │   ├── index.js       # entry, CORS, health, static serving
-│   ├── roomManager.js # room codes, join/leave, cleanup
-│   └── transferHandler.js # relay logic
+│   ├── constants.js   # size limits shared with clients via server:hello
+│   ├── roomManager.js # room codes, join/leave, retention, cleanup
+│   └── transferHandler.js # chunk relay, backpressure, replay
 ├── vercel.json        # client deploy config
 └── package.json       # root scripts (concurrently)
 ```
@@ -157,7 +191,9 @@ instantshare/
 ## Design decisions
 
 - **Session-only state (no DB):** privacy-first and zero operational overhead; the tradeoff is that a server restart or deploy wipes every room, since rooms live in a plain `Map`.
-- **Relay over true P2P:** simpler connection reliability for the MVP; the tradeoff is bandwidth passing through the server and a conservative 50 MB cap.
+- **Relay over true P2P:** simpler connection reliability for the MVP; the tradeoff is that every byte passes through the server and is billed twice (in and out).
+- **Chunked binary over one big message:** the only way to raise the cap without stalling heartbeats or exhausting the instance. It also buys progress bars, cancellation and resumability.
+- **Selective retention:** re-download after a reconnect is worth memory for a 5 MB file and not for a 400 MB one.
 - **Explicit failed-transfer state:** avoids silent data loss when a peer drops mid-transfer.
 - **Grace window over instant teardown:** a dropped socket is usually a blip, not an exit. Only the Leave button ends a session immediately.
 - **Metadata-first history:** rejoining costs a few kilobytes instead of re-sending every file that was ever shared.
@@ -166,8 +202,10 @@ instantshare/
 
 Render free instances spin down after 15 minutes without inbound traffic — WebSocket messages now count, so an open room keeps the instance awake, but the first connect after an idle period takes about a minute (the client shows a "waking up" hint). Instance restarts and deploys drop all rooms regardless of the grace window.
 
+**Bandwidth is the real constraint on large files.** Render's Hobby plan changed on 23 April 2026 from 100 GB to **5 GB of outbound bandwidth per month**; inbound is free. Because every file is relayed, each transfer costs its own size in egress. At the 500 MB cap that is roughly ten transfers a month before Render bills $0.15/GB — or suspends the service if no payment method is on file. The client warns before sending anything over 250 MB for this reason.
+
 ## Roadmap
 
-- WebRTC DataChannels for direct peer transfer (lift the 50 MB cap, true end-to-end)
+- WebRTC DataChannels for direct peer transfer (removes the relay bandwidth cost entirely)
 - Multi-peer rooms (mesh topology)
 - QR-code room join for mobile

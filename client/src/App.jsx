@@ -76,6 +76,7 @@ export default function App() {
         connected={s.connected}
         waking={s.waking}
         codeWords={s.codeWords}
+        limits={s.limits}
         onCreate={s.createRoom}
         onJoin={s.joinRoom}
         error={s.error}
@@ -94,6 +95,9 @@ export default function App() {
       peerGraceUntil={s.peerGraceUntil}
       history={s.history}
       sendShareRequest={s.sendShareRequest}
+      sendFile={s.sendFile}
+      cancelTransfer={s.cancelTransfer}
+      limits={s.limits}
       fetchPayload={s.fetchPayload}
       leaveRoom={s.leaveRoom}
       latency={s.latency}
